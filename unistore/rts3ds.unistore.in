@@ -1,0 +1,33 @@
+{
+	"storeInfo": {
+		"title": "RTS3DS",
+		"author": "BugsDragon1776",
+		"description": "Auto-updating builds of RTS3DS",
+		"url": "https://github.com/@REPO@/releases/latest/download/rts3ds.unistore",
+		"file": "rts3ds.unistore",
+		"version": 4,
+		"revision": @REVISION@
+	},
+	"storeContent": [
+		{
+			"info": {
+				"title": "RTS3DS",
+				"author": "BugsDragon1776",
+				"description": "Homebrew real-time strategy",
+				"category": ["game"],
+				"console": ["3DS"],
+				"version": "@VERSION@",
+				"last_updated": "@DATE@"
+			},
+			"rts3ds.3dsx": [
+				{
+					"type": "downloadRelease",
+					"repo": "@REPO@",
+					"file": "rts3ds.3dsx",
+					"output": "sdmc:/3ds/rts3ds.3dsx",
+					"includePrereleases": false
+				}
+			]
+		}
+	]
+}
