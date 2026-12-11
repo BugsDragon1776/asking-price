@@ -1,7 +1,5 @@
-build/
-romfs/
-*.3dsx
-*.elf
-*.smdh
-*.map
-rts3ds.unistore
+node_modules/
+dist/
+*.log
+rts3ds-store-qr.png
+.claude/
