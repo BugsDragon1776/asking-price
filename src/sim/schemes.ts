@@ -1,0 +1,233 @@
+// Dirty tricks. Every company, player or AI, draws from this same list.
+// Each one costs cash, raises Heat, and may leave Evidence that an audit can find.
+
+import { label, marketRent, spend } from "./economy";
+import { chance } from "./rng";
+import { emit, say } from "./news";
+import { LOCALS, YOU, type CompanyId, type Parcel, type SchemeId, type World } from "./types";
+
+export type Target = { parcel: number } | { company: CompanyId };
+
+export interface SchemeDef {
+  id: SchemeId;
+  name: string;
+  tier: 1 | 2 | 3;
+  blurb: string;
+  /** What it needs as a target. */
+  on: "shop" | "rented" | "parcel" | "company";
+  cost: number;
+  heat: number;
+  /** Chance it leaves an Evidence token. */
+  evidence: number;
+  /** Chance the victim finds out who did it. */
+  traced: number;
+}
+
+export const SCHEMES: Record<SchemeId, SchemeDef> = {
+  lawsuit: { id: "lawsuit", name: "Nuisance lawsuit", tier: 1, blurb: "Freeze a rival's parcel for 4 months: it can't be sold.", on: "parcel", cost: 6000, heat: 3, evidence: 0, traced: 1 },
+  poach: { id: "poach", name: "Tenant poaching", tier: 1, blurb: "Offer their tenant 3 months rent-free in your empty unit of the same type.", on: "rented", cost: 0, heat: 2, evidence: 0, traced: 1 },
+  intel: { id: "intel", name: "Private investigator", tier: 1, blurb: "Exact cash, margins and plans on a rival for 6 months.", on: "company", cost: 8000, heat: 4, evidence: 0.1, traced: 0.2 },
+  rumour: { id: "rumour", name: "Whisper to the bank", tier: 2, blurb: "'Liquidity concerns.' Their interest rate rises 2 points for 6 months.", on: "company", cost: 10000, heat: 8, evidence: 0.2, traced: 0.35 },
+  smear: { id: "smear", name: "Smear video", tier: 2, blurb: "Pay an influencer to roast one of their businesses. Sales -20% for 4 months; their approval drops.", on: "shop", cost: 8000, heat: 7, evidence: 0.15, traced: 0.3 },
+  mould: { id: "mould", name: "Mouldy produce", tier: 3, blurb: "Someone slips spoiled food onto their shelves. Sales -45% for 3 months.", on: "shop", cost: 12000, heat: 14, evidence: 0.3, traced: 0.3 },
+  inspector: { id: "inspector", name: "Greased inspector", tier: 3, blurb: "A building inspector finds 'violations'. A shop closes for 2 months; a rented unit loses its tenant.", on: "parcel", cost: 20000, heat: 18, evidence: 0.35, traced: 0.25 },
+  sweetener: { id: "sweetener", name: "Council sweetener", tier: 3, blurb: "An envelope for a councillor: +35% support on the bill in committee.", on: "company", cost: 15000, heat: 16, evidence: 0.3, traced: 0.2 },
+};
+
+export const SCHEME_ORDER: SchemeId[] = ["lawsuit", "poach", "intel", "rumour", "smear", "mould", "inspector", "sweetener"];
+
+/** The ex-cop background gets cheaper intel and inspectors. */
+export function schemeCost(w: World, by: CompanyId, id: SchemeId): number {
+  const c = w.companies[by]!;
+  const base = SCHEMES[id].cost;
+  if (c.background === "excop" && (id === "intel" || id === "inspector")) return Math.round(base * 0.6);
+  return base;
+}
+
+function victimOf(w: World, id: SchemeId, t: Target): CompanyId | null {
+  if ("company" in t) return t.company;
+  const p = w.parcels[t.parcel];
+  if (!p) return null;
+  const s = SCHEMES[id];
+  if (s.on === "shop") return p.tenant && p.tenant.op !== LOCALS ? p.tenant.op : null;
+  if (s.on === "rented") return p.owner !== LOCALS && p.tenant?.op === LOCALS ? p.owner : null;
+  if (id === "inspector") {
+    if (p.tenant && p.tenant.op !== LOCALS) return p.tenant.op;
+    return p.owner !== LOCALS && p.tenant ? p.owner : null;
+  }
+  return p.owner !== LOCALS ? p.owner : null;
+}
+
+function vacantMatch(w: World, by: CompanyId, p: Parcel): Parcel | undefined {
+  return w.parcels.find((q) => q.owner === by && !q.tenant && q.use === p.use && q.boardedUntil <= w.month);
+}
+
+/** Why this scheme can't run right now, or null if it can. */
+export function blocked(w: World, by: CompanyId, id: SchemeId, t: Target): string | null {
+  const s = SCHEMES[id];
+  const c = w.companies[by]!;
+  if (w.outcome) return "The game is over.";
+  const victim = victimOf(w, id, t);
+  if (!victim || !w.companies[victim]) return s.on === "shop" ? "Needs a business a rival runs." : "Needs a rival's property.";
+  if (victim === by) return "That's your own.";
+  if (w.companies[victim]!.status === "bankrupt") return "They're already finished.";
+  if (c.cash < schemeCost(w, by, id)) return `Costs $${schemeCost(w, by, id).toLocaleString()}.`;
+  if ("parcel" in t) {
+    const p = w.parcels[t.parcel]!;
+    if (id === "lawsuit" && p.frozenUntil > w.month) return "Already tied up in court.";
+    if (id === "poach" && !vacantMatch(w, by, p)) return `You need an empty ${p.use} unit to move them into.`;
+    if ((id === "smear" || id === "mould") && p.mods.some((m) => m.until > w.month && m.mult < 1)) return "That business is already reeling.";
+    if (id === "mould" && p.use !== "retail") return "Only works on a shop.";
+  }
+  if (id === "sweetener" && (!w.bill || w.bill.result)) return "No bill in committee.";
+  if (id === "intel" && (c.intel[victim] ?? 0) > w.month + 1) return "Your investigator is already on it.";
+  return null;
+}
+
+export interface SchemeResult {
+  ok: boolean;
+  msg: string;
+}
+
+export function runScheme(w: World, by: CompanyId, id: SchemeId, t: Target): SchemeResult {
+  const why = blocked(w, by, id, t);
+  if (why) return { ok: false, msg: why };
+  const s = SCHEMES[id];
+  const c = w.companies[by]!;
+  const victim = victimOf(w, id, t)!;
+  const v = w.companies[victim]!;
+  spend(c, schemeCost(w, by, id));
+  const heatMult = (c.pr ? 0.7 : 1) * (c.background === "excop" ? 0.8 : 1);
+  c.heat = Math.min(100, c.heat + s.heat * heatMult);
+  if (chance(w.rng, s.evidence)) c.evidence.push({ scheme: id, month: w.month, against: victim });
+  const traced = chance(w.rng, s.traced);
+  if (traced) v.grudges[by] = (v.grudges[by] ?? 0) + s.tier * 10;
+
+  const p = "parcel" in t ? w.parcels[t.parcel]! : null;
+  const place = p ? p.tenant?.name ?? p.code : "";
+  let msg = "";
+  switch (id) {
+    case "lawsuit":
+      p!.frozenUntil = w.month + 4;
+      p!.ask = null;
+      msg = `${p!.code} is frozen in court for 4 months.`;
+      break;
+    case "poach": {
+      const dest = vacantMatch(w, by, p!)!;
+      dest.tenant = { ...p!.tenant!, freeUntil: w.month + 3 };
+      dest.rent = Math.min(marketRent(w, dest), p!.rent);
+      dest.leasePhase = w.month % 6;
+      dest.vacantFor = 0;
+      p!.tenant = null;
+      p!.vacantFor = 0;
+      msg = `${dest.tenant.name} moved from ${p!.code} to your ${dest.code}, rent-free for 3 months.`;
+      break;
+    }
+    case "intel":
+      c.intel[victim] = w.month + 6;
+      msg = `Your investigator is on ${v.short} for 6 months.`;
+      break;
+    case "rumour":
+      v.rateBump = 0.02 * (v.background === "techbro" ? 2 : 1) * (v.ai?.archetype === "disruptor" ? 2 : 1);
+      v.rateBumpUntil = w.month + 6;
+      msg = `${v.short}'s bank is 'reviewing the relationship'. Their rate is up ${Math.round(v.rateBump * 100)} points.`;
+      break;
+    case "smear":
+      p!.mods.push({ mult: 0.8, until: w.month + 4, why: "Smear video" });
+      v.approval = Math.max(0, v.approval - 8);
+      msg = `The video about ${place} is everywhere. Sales down 20%.`;
+      break;
+    case "mould":
+      p!.mods.push({ mult: 0.55, until: w.month + 3, why: "Mould scandal" });
+      v.approval = Math.max(0, v.approval - 5);
+      msg = `Health scare at ${place}. Sales down 45%.`;
+      break;
+    case "inspector":
+      if (p!.tenant && p!.tenant.op !== LOCALS) {
+        p!.mods.push({ mult: 0, until: w.month + 2, why: "Closed by inspectors" });
+        msg = `${place} is closed by inspectors for 2 months.`;
+      } else {
+        const name = p!.tenant!.name;
+        p!.tenant = null;
+        p!.vacantFor = 0;
+        p!.boardedUntil = w.month + 2;
+        msg = `${p!.code} failed inspection. ${name} moved out.`;
+      }
+      break;
+    case "sweetener": {
+      const b = w.bill!;
+      const wants = b.sponsor === by ? 1 : -1;
+      const swing = w.councillors
+        .filter((k) => k.buyable)
+        .sort((x, y) => Math.abs((b.support[x.id] ?? 0) - 0.5) - Math.abs((b.support[y.id] ?? 0) - 0.5))[0]!;
+      b.support[swing.id] = Math.max(0, Math.min(1, (b.support[swing.id] ?? 0) + 0.35 * wants));
+      msg = `Cllr. ${swing.name} found an envelope in their coat. Support ${wants > 0 ? "up" : "down"}.`;
+      break;
+    }
+  }
+
+  // Tell the player when they're hit, or when they did it.
+  if (victim === YOU) {
+    emit(w, "attack", traced ? `${label(w, by)}: ${s.name}. ${msg}` : `Someone hit you: ${s.name}. ${msg}`, s.tier >= 2, p?.id);
+  }
+  if (s.tier >= 2 && chance(w.rng, 0.6)) say(w, "Gutter Press", headline(w, id, victim, traced ? by : null), "info");
+  return { ok: true, msg };
+}
+
+function headline(w: World, id: SchemeId, victim: CompanyId, by: CompanyId | null): string {
+  const v = label(w, victim);
+  const who = by ? ` ${label(w, by)} denies involvement.` : "";
+  switch (id) {
+    case "rumour":
+      return `Banks 'quietly nervous' about ${v}.${who}`;
+    case "smear":
+      return `${v} business roasted in viral video: 'the worst flat white in Lienhaven'.${who}`;
+    case "mould":
+      return `HEALTH SCARE: shoppers find 'something furry' at ${v} store.${who}`;
+    case "inspector":
+      return `Inspectors find 'irregularities' at ${v} property.${who}`;
+    case "sweetener":
+      return `Councillor spotted with 'unusually thick' birthday card.`;
+    default:
+      return `${v} has a bad week.${who}`;
+  }
+}
+
+/** Monthly: Heat cools, old evidence expires, audits roll. */
+export function heatTick(w: World): void {
+  for (const id of w.order) {
+    const c = w.companies[id]!;
+    if (c.status === "bankrupt") continue;
+    const decay = 2 + (c.pr ? 3 : 0) + (c.background === "excop" ? 2 : 0);
+    c.heat = Math.max(0, c.heat - decay);
+    c.evidence = c.evidence.filter((e) => w.month - e.month < 24);
+    // Approval drifts back toward 55; PR speeds it up.
+    c.approval += (55 - c.approval) * (c.pr ? 0.15 : 0.05);
+    if (c.heat < 50 || !chance(w.rng, 0.25)) continue;
+    // Audit.
+    let found = 0;
+    c.evidence = c.evidence.filter(() => {
+      if (chance(w.rng, c.lawyers ? 0.15 : 0.35)) {
+        found++;
+        return false;
+      }
+      return true;
+    });
+    const fine = Math.round((10000 + found * (15000 + Math.max(0, c.cash) * 0.04)) * (c.lawyers ? 0.5 : 1));
+    spend(c, fine);
+    c.heat = Math.max(0, c.heat - 10);
+    let frozen = "";
+    if (c.heat >= 65 && found > 0) {
+      const asset = w.parcels.filter((p) => p.owner === id && p.frozenUntil <= w.month).sort((a, b) => b.land - a.land)[0];
+      if (asset) {
+        asset.frozenUntil = w.month + 6;
+        asset.ask = null;
+        frozen = ` ${asset.code} is frozen for 6 months.`;
+      }
+    }
+    if (id === YOU) {
+      emit(w, "audit", `City auditors fined you $${fine.toLocaleString()}${found ? ` and found ${found} piece${found > 1 ? "s" : ""} of evidence` : ""}.${frozen}`, true);
+    }
+    say(w, "The Lienhaven Ledger", `AUDITORS FINE ${label(w, id).toUpperCase()} $${Math.round(fine / 1000)}K${found ? " AFTER 'DISTURBING' FINDINGS" : ""}`, id === YOU ? "bad" : "good");
+  }
+}

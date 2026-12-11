@@ -1,30 +1,39 @@
 import "./ui/style.css";
 import {
+  BACKGROUNDS,
+  YOU,
   closeMonth,
   dateLabel,
+  decide,
   deserialize,
   monthAccounts,
   netWorth,
-  newWorld,
+  newSandbox,
+  newStory,
   serialize,
-  SCENARIO_MONTHS,
+  type Background,
   type GameEvent,
   type Result,
   type World,
 } from "./sim";
 import { h, money } from "./ui/dom";
 import { createMap, type Overlay } from "./ui/map";
-import { booksPanel, hallPanel, helpPanel, parcelPanel, rivalPanel, statusPill, type Ctx, type Tab } from "./ui/panels";
+import { booksPanel, hallPanel, helpPanel, parcelPanel, rivalPanel, shownWorth, statusPill, type Ctx, type Tab } from "./ui/panels";
 
 declare const __APP_VERSION__: string;
 const VERSION = __APP_VERSION__;
-const SAVE_KEY = "asking-price-save-v1";
+const SLOTS = 3;
+const slotKey = (n: number) => `asking-price-slot-${n}`;
+const LAST_SLOT = "asking-price-last-slot";
 /** Real milliseconds per game month at each speed. */
 const MONTH_MS = [0, 12000, 6000, 2500];
 
-let w: World = load() ?? newWorld(Date.now() % 1_000_000);
+let slot = Number(localStorage.getItem(LAST_SLOT) ?? "0") || 0;
+let w: World = loadSlot(slot) ?? newStory(1);
+let inMenu = !loadSlot(slot);
 let tab: Tab = "parcel";
 let selected: number | null = null;
+let rival: string | null = null;
 let overlay: Overlay = "owner";
 let speed = 0;
 let progress = 0;
@@ -33,9 +42,9 @@ let modal: HTMLElement | null = null;
 const sliders: Record<string, number> = {};
 let toastTimer = 0;
 
-function load(): World | null {
+function loadSlot(n: number): World | null {
   try {
-    const s = localStorage.getItem(SAVE_KEY);
+    const s = localStorage.getItem(slotKey(n));
     return s ? deserialize(s) : null;
   } catch {
     return null;
@@ -43,8 +52,10 @@ function load(): World | null {
 }
 
 function save(): void {
+  if (inMenu) return;
   try {
-    localStorage.setItem(SAVE_KEY, serialize(w));
+    localStorage.setItem(slotKey(slot), serialize(w));
+    localStorage.setItem(LAST_SLOT, String(slot));
   } catch {
     /* storage full or blocked: the game still runs */
   }
@@ -64,29 +75,30 @@ const sheet = h("section", { class: "sheet" });
 const toast = h("div", { class: "toast" });
 app.append(topbar, progressBar, h("div", { class: "mapwrap" }, canvas, overlays), ticker, bannerBox, tabs, sheet, toast);
 
-const map = createMap(
-  canvas,
-  (id) => {
-    selected = id;
-    tab = "parcel";
-    renderAll();
-    sheet.scrollTop = 0;
-  },
-  () => w,
-);
+const map = createMap(canvas, (id) => selectParcel(id), () => w);
+
+function selectParcel(id: number): void {
+  selected = id;
+  tab = "parcel";
+  renderAll();
+  sheet.scrollTop = 0;
+}
 
 function ctx(): Ctx {
   return {
     w,
     selected,
+    rival,
     sliders,
     act,
-    select: (id) => {
-      selected = id;
-      tab = "parcel";
+    select: selectParcel,
+    openRival: (id) => {
+      rival = id;
+      tab = "rival";
       renderAll();
       sheet.scrollTop = 0;
     },
+    openDecision: decisionModal,
     rerender: renderAll,
   };
 }
@@ -105,20 +117,31 @@ function showToast(msg: string, ok: boolean): void {
   toastTimer = window.setTimeout(() => (toast.className = "toast"), 3200);
 }
 
+/** The rival the top bar keeps an eye on: Ashcombe in story, the leader in sandbox. */
+function watched(): string | null {
+  const alive = w.order.filter((id) => id !== YOU && w.companies[id]!.status !== "bankrupt");
+  if (w.mode === "story") return w.companies.ashcombe ? "ashcombe" : alive[0] ?? null;
+  return alive.sort((a, b) => shownWorth(w, b) - shownWorth(w, a))[0] ?? null;
+}
+
 function renderTop(): void {
-  const y = w.companies.you;
+  const y = w.companies[YOU]!;
   const acc = monthAccounts(w, y);
   const net = acc.net - acc.other;
+  const left = w.months > 0 ? h("small", {}, ` · ${Math.max(0, w.months - w.month)}mo left`) : null;
+  const rankList = [...w.order].sort((a, b) => shownWorth(w, b) - shownWorth(w, a));
+  const target = watched();
+  const tc = target ? w.companies[target]! : null;
   topbar.replaceChildren(
     h(
       "div",
       { class: "row1" },
-      h("div", { class: "brand" }, "ASKING PRICE"),
-      h("div", { class: "date" }, dateLabel(w.month), h("small", {}, ` · ${Math.max(0, SCENARIO_MONTHS - w.month)}mo left`)),
+      h("button", { class: "brand", onclick: openMenu, "aria-label": "Main menu" }, "ASKING PRICE"),
+      h("div", { class: "date" }, dateLabel(w.month), left),
       h(
         "div",
         { class: "speeds" },
-        ...["❚❚", "▶", "▶▶", "▶▶▶"].map((label, i) =>
+        ...["❚❚", "▶", "▶▶", "▶▶▶"].map((lbl, i) =>
           h(
             "button",
             {
@@ -126,12 +149,16 @@ function renderTop(): void {
               "aria-label": i === 0 ? "Pause" : `Speed ${i}`,
               onclick: () => {
                 if (w.outcome) return;
+                if (i > 0 && w.decisions.length) {
+                  decisionModal(w.decisions[0]!.id);
+                  return;
+                }
                 speed = i;
                 if (i > 0) banners = [];
                 renderAll();
               },
             },
-            label,
+            lbl,
           ),
         ),
       ),
@@ -141,9 +168,25 @@ function renderTop(): void {
       { class: "row2" },
       h("span", {}, "Cash ", h("b", {}, money(y.cash))),
       h("span", {}, "Net ", h("b", { class: net < 0 ? "down" : "up" }, `${money(net, true)}/mo`)),
-      h("span", {}, "Worth ", h("b", {}, money(netWorth(w, "you")))),
-      h("span", {}, "Heat ", h("b", { class: w.heat >= 50 ? "down" : "" }, `${Math.round(w.heat)}`)),
-      h("span", { class: "ash", onclick: () => ((tab = "rival"), renderAll()) }, "Ashcombe ", statusPill(w.companies.ashcombe.status)),
+      h("span", {}, "Worth ", h("b", {}, money(netWorth(w, YOU)))),
+      h("span", {}, "Heat ", h("b", { class: y.heat >= 50 ? "down" : "" }, `${Math.round(y.heat)}`)),
+      w.mode === "sandbox" ? h("span", {}, "Rank ", h("b", {}, `#${rankList.indexOf(YOU) + 1}/${rankList.length}`)) : null,
+      w.decisions.length ? h("button", { class: "pill st-distressed", onclick: () => decisionModal(w.decisions[0]!.id) }, `⚠ ${w.decisions.length}`) : null,
+      tc
+        ? h(
+            "span",
+            {
+              class: "ash",
+              onclick: () => {
+                rival = tc.id;
+                tab = "rival";
+                renderAll();
+              },
+            },
+            `${tc.short} `,
+            statusPill(tc.status),
+          )
+        : null,
     ),
   );
 }
@@ -155,7 +198,7 @@ function renderOverlays(): void {
     ["squeeze", "Squeeze"],
   ];
   overlays.replaceChildren(
-    ...opts.map(([o, label]) =>
+    ...opts.map(([o, lbl]) =>
       h(
         "button",
         {
@@ -165,7 +208,7 @@ function renderOverlays(): void {
             renderAll();
           },
         },
-        label,
+        lbl,
       ),
     ),
   );
@@ -173,13 +216,7 @@ function renderOverlays(): void {
 
 function renderTicker(): void {
   const items = w.news.slice(-6).reverse();
-  ticker.replaceChildren(
-    h(
-      "div",
-      { class: "ticker-track" },
-      ...items.map((n) => h("span", { class: `news ${n.tone}` }, h("b", {}, n.paper), " ", n.text)),
-    ),
-  );
+  ticker.replaceChildren(h("div", { class: "ticker-track" }, ...items.map((n) => h("span", { class: `news ${n.tone}` }, h("b", {}, n.paper), " ", n.text))));
 }
 
 function renderBanners(): void {
@@ -189,20 +226,7 @@ function renderBanners(): void {
         "div",
         { class: `banner k-${e.kind}` },
         h("span", {}, e.text),
-        e.parcel !== undefined
-          ? h(
-              "button",
-              {
-                class: "btn small",
-                onclick: () => {
-                  selected = e.parcel!;
-                  tab = "parcel";
-                  renderAll();
-                },
-              },
-              "View",
-            )
-          : null,
+        e.parcel !== undefined ? h("button", { class: "btn small", onclick: () => selectParcel(e.parcel!) }, "View") : null,
         h(
           "button",
           {
@@ -222,24 +246,26 @@ function renderBanners(): void {
 function renderTabs(): void {
   const list: [Tab, string][] = [
     ["parcel", "Parcel"],
-    ["rival", "Rival"],
+    ["rival", w.order.length > 2 ? "Rivals" : "Rival"],
     ["hall", "City Hall"],
     ["books", "Books"],
     ["help", "?"],
   ];
   tabs.replaceChildren(
-    ...list.map(([t, label]) =>
+    ...list.map(([t, lbl]) =>
       h(
         "button",
         {
           class: `tab ${tab === t ? "on" : ""}`,
           onclick: () => {
+            if (t === "rival" && tab === "rival") rival = null;
+            else if (t === "rival" && w.order.length === 2) rival = w.order[1]!;
             tab = t;
             renderAll();
             sheet.scrollTop = 0;
           },
         },
-        label,
+        lbl,
       ),
     ),
   );
@@ -249,7 +275,7 @@ function renderSheet(): void {
   const scroll = sheet.scrollTop;
   const c = ctx();
   const body =
-    tab === "parcel" ? parcelPanel(c) : tab === "rival" ? rivalPanel(c) : tab === "hall" ? hallPanel(c) : tab === "books" ? booksPanel(c) : helpPanel(VERSION, confirmNewGame);
+    tab === "parcel" ? parcelPanel(c) : tab === "rival" ? rivalPanel(c) : tab === "hall" ? hallPanel(c) : tab === "books" ? booksPanel(c) : helpPanel(w, VERSION, openMenu);
   sheet.replaceChildren(body);
   sheet.scrollTop = scroll;
 }
@@ -268,10 +294,10 @@ function renderAll(): void {
 
 // ---------------------------------------------------------------- modals
 
-function openModal(content: HTMLElement): void {
+function openModal(content: HTMLElement, cls = ""): void {
   closeModal();
   speed = 0;
-  modal = h("div", { class: "modal-bg" }, h("div", { class: "modal" }, content));
+  modal = h("div", { class: `modal-bg ${cls}` }, h("div", { class: "modal" }, content));
   document.body.append(modal);
   renderAll();
 }
@@ -281,12 +307,45 @@ function closeModal(): void {
   modal = null;
 }
 
+function decisionModal(id: number): void {
+  const d = w.decisions.find((x) => x.id === id);
+  if (!d) return;
+  const p = w.parcels[d.parcel]!;
+  openModal(
+    h(
+      "div",
+      { class: "report decision" },
+      h("div", { class: "label" }, `Tenant trouble · ${p.code}`),
+      h("h2", {}, d.title),
+      h("p", {}, d.text),
+      ...d.options.map((o, i) =>
+        h(
+          "button",
+          {
+            class: `btn option ${i === 0 ? "primary" : ""}`,
+            onclick: () => {
+              closeModal();
+              act(decide(w, d.id, i));
+              const nextD = w.decisions[0];
+              if (nextD) decisionModal(nextD.id);
+            },
+          },
+          h("b", {}, o.label),
+          h("span", { class: "small" }, o.detail),
+        ),
+      ),
+      h("p", { class: "dim small" }, `Ignore it and it sorts itself out in 2 months: "${d.options[d.fallback]!.label}".`),
+      h("button", { class: "btn ghost", onclick: () => (closeModal(), renderAll()) }, "Later"),
+    ),
+  );
+}
+
 function quarterReport(): void {
-  const y = w.companies.you;
-  const a = w.companies.ashcombe;
+  const y = w.companies[YOU]!;
   const q = y.ledger.slice(-3);
-  const sum = (k: "rentIn" | "tax" | "upkeep" | "interest" | "other" | "net") => q.reduce((s, l) => s + l[k], 0);
-  const news = w.news.filter((n) => n.month > w.month - 3).slice(-4);
+  const sum = (k: "rentIn" | "revenue" | "tax" | "upkeep" | "interest" | "services" | "other" | "net") => q.reduce((s, l) => s + l[k], 0);
+  const news = w.news.filter((n) => n.month > w.month - 3).slice(-5);
+  const others = w.order.filter((id) => id !== YOU).slice(0, 6);
   openModal(
     h(
       "div",
@@ -296,14 +355,14 @@ function quarterReport(): void {
       h(
         "div",
         { class: "grid2" },
-        h("div", { class: "kv" }, h("span", {}, "Rent collected"), h("b", {}, money(sum("rentIn")))),
+        h("div", { class: "kv" }, h("span", {}, "Rent & sales"), h("b", {}, money(sum("rentIn") + sum("revenue")))),
         h("div", { class: "kv" }, h("span", {}, "Tax + upkeep"), h("b", { class: "down" }, money(-(sum("tax") + sum("upkeep"))))),
         h("div", { class: "kv" }, h("span", {}, "Interest"), h("b", { class: "down" }, money(-sum("interest")))),
-        h("div", { class: "kv" }, h("span", {}, "Lobbying & one-offs"), h("b", {}, money(sum("other"), true))),
+        h("div", { class: "kv" }, h("span", {}, "Schemes, lobbying, fines"), h("b", {}, money(sum("other") - sum("services"), true))),
         h("div", { class: "kv" }, h("span", {}, "Net"), h("b", { class: sum("net") < 0 ? "down" : "up" }, money(sum("net"), true))),
-        h("div", { class: "kv" }, h("span", {}, "Net worth"), h("b", {}, money(netWorth(w, "you")))),
+        h("div", { class: "kv" }, h("span", {}, "Net worth"), h("b", {}, money(netWorth(w, YOU)))),
       ),
-      h("p", {}, "Ashcombe Estates: ", statusPill(a.status)),
+      h("div", { class: "rivalrow" }, ...others.map((id) => h("span", {}, `${w.companies[id]!.short} `, statusPill(w.companies[id]!.status)))),
       news.length ? h("ul", { class: "headlines" }, ...news.map((n) => h("li", {}, h("b", {}, n.paper), " ", n.text))) : null,
       h(
         "div",
@@ -317,56 +376,190 @@ function quarterReport(): void {
 
 function outcomeModal(): void {
   const o = w.outcome;
-  const title =
-    o === "won-lot"
-      ? "The Ashcombe Building is yours."
-      : o === "won-bankrupt"
-        ? "Ashcombe Estates is bankrupt."
-        : o === "lost-bankrupt"
-          ? "The bank took everything."
-          : "Five years are up.";
-  const sub =
-    o === "won-lot"
-      ? `It took ${w.month} months. The heir is said to be "taking some time abroad."`
-      : o === "won-bankrupt"
-        ? "His land goes to auction. Close enough."
-        : o === "lost-bankrupt"
-          ? "Three missed payments. The Gutter Press is enjoying this."
-          : "Ashcombe still holds the building. He's telling everyone at the club.";
+  const T: Record<string, [string, string]> = {
+    "won-lot": ["The Ashcombe Building is yours.", `It took ${w.month} months. The heir is said to be "taking some time abroad."`],
+    "won-bankrupt": ["Ashcombe Estates is bankrupt.", "His land goes to auction. Close enough."],
+    "won-last": ["Last one standing.", `Every rival is gone. Brasswick is yours, ${dateLabel(w.month)}.`],
+    "lost-bankrupt": ["The bank took everything.", "Three missed payments. The Gutter Press is enjoying this."],
+    timeout: ["Five years are up.", "Ashcombe still holds the building. He's telling everyone at the club."],
+  };
+  const [title, sub] = T[o ?? "timeout"]!;
   openModal(
     h(
       "div",
       { class: `report outcome ${o?.startsWith("won") ? "won" : "lost"}` },
       h("h2", {}, title),
       h("p", {}, sub),
-      h("p", {}, `Final net worth: ${money(netWorth(w, "you"))} · Heat ${Math.round(w.heat)}`),
-      h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => newGame() }, "New game"), h("button", { class: "btn", onclick: () => (closeModal(), renderAll()) }, "Look around")),
+      h("p", {}, `Final net worth: ${money(netWorth(w, YOU))} · Heat ${Math.round(w.companies[YOU]!.heat)}`),
+      h("div", { class: "row" }, h("button", { class: "btn primary", onclick: openMenu }, "Main menu"), h("button", { class: "btn", onclick: () => (closeModal(), renderAll()) }, "Look around")),
     ),
   );
 }
 
-function confirmNewGame(): void {
+// ---------------------------------------------------------------- main menu & slots
+
+function slotSummary(n: number): string | null {
+  const s = loadSlot(n);
+  if (!s) return null;
+  const mode = s.mode === "story" ? "Story · Squeeze the Heir" : `Sandbox · ${s.order.length - 1} rivals`;
+  const end = s.outcome ? (s.outcome.startsWith("won") ? " · WON" : " · OVER") : "";
+  return `${mode} · ${dateLabel(s.month)} · ${money(netWorth(s, YOU))}${end}`;
+}
+
+function openMenu(): void {
+  save();
+  openModal(
+    h(
+      "div",
+      { class: "report menu" },
+      h("h2", { class: "title" }, "ASKING PRICE"),
+      h("p", { class: "dim" }, "A city economy sim about the price of everything."),
+      h("div", { class: "label" }, "Save slots"),
+      ...Array.from({ length: SLOTS }, (_, n) => {
+        const sum = slotSummary(n);
+        return h(
+          "div",
+          { class: `slot ${n === slot && !inMenu ? "on" : ""}` },
+          h("div", {}, h("b", {}, `Slot ${n + 1}`), h("span", { class: "dim small" }, sum ?? "Empty")),
+          sum
+            ? h(
+                "div",
+                { class: "row" },
+                h("button", { class: "btn primary small", onclick: () => loadInto(n) }, n === slot && !inMenu ? "Resume" : "Load"),
+                h("button", { class: "btn ghost small", onclick: () => confirmDelete(n) }, "Delete"),
+              )
+            : h("button", { class: "btn small", onclick: () => setupModal(n) }, "New game"),
+        );
+      }),
+      h("p", { class: "dim small" }, `Each slot saves itself every month. Build ${VERSION}.`),
+    ),
+    "menu-bg",
+  );
+}
+
+function loadInto(n: number): void {
+  const s = loadSlot(n);
+  if (!s) return;
+  w = s;
+  slot = n;
+  inMenu = false;
+  selected = null;
+  rival = null;
+  banners = [];
+  speed = 0;
+  progress = 0;
+  closeModal();
+  save();
+  renderAll();
+  map.resize();
+  if (w.outcome) outcomeModal();
+}
+
+function confirmDelete(n: number): void {
   openModal(
     h(
       "div",
       { class: "report" },
-      h("h2", {}, "Start over?"),
-      h("p", {}, "Your current game will be lost."),
-      h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => newGame() }, "New game"), h("button", { class: "btn", onclick: () => (closeModal(), renderAll()) }, "Cancel")),
+      h("h2", {}, `Delete slot ${n + 1}?`),
+      h("p", {}, slotSummary(n) ?? ""),
+      h("p", { class: "dim" }, "This can't be undone."),
+      h(
+        "div",
+        { class: "row" },
+        h(
+          "button",
+          {
+            class: "btn danger",
+            onclick: () => {
+              localStorage.removeItem(slotKey(n));
+              if (n === slot) inMenu = true;
+              openMenu();
+            },
+          },
+          "Delete",
+        ),
+        h("button", { class: "btn", onclick: openMenu }, "Cancel"),
+      ),
     ),
+    "menu-bg",
   );
 }
 
-function newGame(): void {
-  closeModal();
-  w = newWorld(Date.now() % 1_000_000);
-  selected = null;
-  banners = [];
-  speed = 0;
-  progress = 0;
-  tab = "help";
-  save();
-  renderAll();
+function setupModal(n: number): void {
+  let mode: "story" | "sandbox" = "story";
+  let bg: Background = "newcomer";
+  let rivals = 5;
+  const body = h("div", { class: "report setup" });
+  const draw = () => {
+    body.replaceChildren(
+      h("div", { class: "label" }, `New game · slot ${n + 1}`),
+      h(
+        "div",
+        { class: "seg" },
+        h("button", { class: `btn ${mode === "story" ? "on" : ""}`, onclick: () => ((mode = "story"), draw()) }, "Story"),
+        h("button", { class: `btn ${mode === "sandbox" ? "on" : ""}`, onclick: () => ((mode = "sandbox"), draw()) }, "Sandbox"),
+      ),
+      mode === "story"
+        ? h("p", { class: "dim" }, "Scenario 1: Squeeze the Heir. Barnaby Ashcombe III owns the grandest building on Lark Street. You have five years to own it.")
+        : h(
+            "div",
+            {},
+            h("p", { class: "dim" }, "A bigger Brasswick and a pack of procedurally generated rivals, each with its own temperament. No time limit. Last one standing wins."),
+            h(
+              "div",
+              { class: "slider" },
+              (() => {
+                const i = h("input", { type: "range", min: 1, max: 10, step: 1, value: rivals }) as HTMLInputElement;
+                i.addEventListener("input", () => {
+                  rivals = Number(i.value);
+                  (i.nextSibling as HTMLElement).textContent = `${rivals} rival${rivals > 1 ? "s" : ""}`;
+                });
+                return i;
+              })(),
+              h("span", { class: "slider-val" }, `${rivals} rival${rivals > 1 ? "s" : ""}`),
+            ),
+          ),
+      h("div", { class: "label" }, "Who are you?"),
+      ...(Object.keys(BACKGROUNDS) as Background[]).map((k) =>
+        h(
+          "button",
+          { class: `btn option ${bg === k ? "on" : ""}`, onclick: () => ((bg = k), draw()) },
+          h("b", {}, BACKGROUNDS[k].name),
+          h("span", { class: "small" }, `${BACKGROUNDS[k].blurb} ${BACKGROUNDS[k].perks}`),
+        ),
+      ),
+      h(
+        "div",
+        { class: "row" },
+        h(
+          "button",
+          {
+            class: "btn primary",
+            onclick: () => {
+              const seed = Date.now() % 1_000_000;
+              w = mode === "story" ? newStory(seed, bg) : newSandbox(seed, { rivals, background: bg });
+              slot = n;
+              inMenu = false;
+              selected = null;
+              rival = null;
+              banners = [];
+              speed = 0;
+              progress = 0;
+              tab = "help";
+              closeModal();
+              save();
+              renderAll();
+              map.resize();
+            },
+          },
+          "Start",
+        ),
+        h("button", { class: "btn", onclick: openMenu }, "Back"),
+      ),
+    );
+  };
+  draw();
+  openModal(body, "menu-bg");
 }
 
 // ---------------------------------------------------------------- loop
@@ -375,14 +568,17 @@ function drainEvents(): void {
   const evs = w.events;
   w.events = [];
   let report = false;
+  let decision = false;
   for (const e of evs) {
     if (e.kind === "report") report = true;
     else if (e.kind === "outcome") continue;
+    else if (e.kind === "decision") decision = true;
     else if (e.pause) banners.push(e);
     else showToast(e.text, true);
     if (e.pause) speed = 0;
   }
   if (w.outcome) outcomeModal();
+  else if (decision && w.decisions.length) decisionModal(w.decisions[w.decisions.length - 1]!.id);
   else if (report) quarterReport();
 }
 
@@ -390,7 +586,7 @@ let lastT = performance.now();
 function frame(t: number): void {
   const dt = Math.min(250, t - lastT);
   lastT = t;
-  if (speed > 0 && !modal && !w.outcome) {
+  if (speed > 0 && !modal && !w.outcome && !inMenu) {
     progress += dt / MONTH_MS[speed]!;
     if (progress >= 1) {
       progress = 0;
@@ -413,10 +609,13 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-if (w.month === 0 && w.companies.you.ledger.length === 0) tab = "help";
+// Old single-save games (v1) can't load into the new sim; clear them.
+localStorage.removeItem("asking-price-save-v1");
+
 renderAll();
 map.resize();
-drainEvents();
+if (inMenu) openMenu();
+else drainEvents();
 requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {

@@ -3,6 +3,9 @@ export * from "./economy";
 export * from "./world";
 export * from "./tick";
 export * from "./actions";
+export * from "./schemes";
+export * from "./personas";
+export { TRAIT_LABEL } from "./tenants";
 
 import type { World } from "./types";
 import { SAVE_VERSION } from "./world";

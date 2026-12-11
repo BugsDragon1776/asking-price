@@ -1,7 +1,7 @@
 // Valuation, comps, sales and company accounts. Formulas follow the design
 // doc (section 04): V = F x (1 + C), comps ripple and fade, assessed value lags.
 
-import type { Company, CompanyId, MonthLedger, OwnerId, Parcel, Status, Use, World } from "./types";
+import { LOCALS, YOU, type Company, type CompanyId, type MonthLedger, type OwnerId, type Parcel, type Status, type Use, type World } from "./types";
 
 export const B = {
   compFade: 0.92,
@@ -20,6 +20,8 @@ export const B = {
   wageComp: 0.5,
   baseRate: 0.06,
   heatDecay: 2,
+  lawyersFee: 6000,
+  prFee: 5000,
 };
 
 export function desirMult(d: number): number {
@@ -44,8 +46,32 @@ export function potentialRevenue(w: World, p: Parcel): number {
   return B.revBase[p.use] * desirMult(p.desir[p.use]) * w.demand * w.priceLevel;
 }
 
+/** Combined effect of smears, inspections and the like on this parcel's business. */
+export function revenueMod(w: World, p: Parcel): number {
+  let m = 1;
+  for (const x of p.mods) if (x.until > w.month) m *= x.mult;
+  return m;
+}
+
+/** Low public approval hurts the businesses a company runs. */
+export function approvalMult(c: Company | undefined): number {
+  if (!c) return 1;
+  return c.approval >= 50 ? 1 : 0.8 + (0.4 * c.approval) / 100;
+}
+
 export function tenantRevenue(w: World, p: Parcel): number {
-  return p.tenant ? p.tenant.scale * potentialRevenue(w, p) : 0;
+  if (!p.tenant) return 0;
+  const opCo = p.tenant.op !== LOCALS ? w.companies[p.tenant.op] : undefined;
+  return p.tenant.scale * potentialRevenue(w, p) * revenueMod(w, p) * approvalMult(opCo);
+}
+
+/** Rent actually paid this month (after rent-free and payment-plan deals). */
+export function rentPaid(w: World, p: Parcel): number {
+  const t = p.tenant;
+  if (!t) return 0;
+  if (t.freeUntil !== undefined && t.freeUntil > w.month) return 0;
+  if (t.halfUntil !== undefined && t.halfUntil > w.month) return p.rent / 2;
+  return p.rent;
 }
 
 export function rentBurden(w: World, p: Parcel): number {
@@ -75,6 +101,10 @@ export function owned(w: World, who: OwnerId): Parcel[] {
   return w.parcels.filter((p) => p.owner === who);
 }
 
+export function shopsOf(w: World, who: CompanyId): Parcel[] {
+  return w.parcels.filter((p) => p.tenant?.op === who);
+}
+
 export function portfolioValue(w: World, who: OwnerId): number {
   let s = 0;
   for (const p of w.parcels) if (p.owner === who) s += value(w, p);
@@ -82,14 +112,28 @@ export function portfolioValue(w: World, who: OwnerId): number {
 }
 
 export function netWorth(w: World, id: CompanyId): number {
-  const c = w.companies[id];
+  const c = w.companies[id]!;
   return c.cash + portfolioValue(w, id) - c.debt;
+}
+
+export function rivals(w: World): Company[] {
+  return w.order.filter((id) => id !== YOU).map((id) => w.companies[id]!);
+}
+
+export function alive(c: Company): boolean {
+  return c.status !== "bankrupt";
+}
+
+export function label(w: World, who: OwnerId): string {
+  if (who === LOCALS) return "A local owner";
+  if (who === YOU) return "You";
+  return w.companies[who]?.short ?? who;
 }
 
 export type Grade = "A" | "B" | "C" | "D";
 
 export function creditGrade(w: World, id: CompanyId): Grade {
-  const c = w.companies[id];
+  const c = w.companies[id]!;
   const v = portfolioValue(w, id);
   if (c.status === "default" || c.status === "bankrupt") return "D";
   const ltv = v > 0 ? c.debt / v : c.debt > 0 ? 9 : 0;
@@ -102,17 +146,17 @@ export function creditGrade(w: World, id: CompanyId): Grade {
 const SPREAD: Record<Grade, number> = { A: 0.01, B: 0.025, C: 0.05, D: 0.08 };
 
 export function interestRate(w: World, id: CompanyId): number {
-  return w.baseRate + SPREAD[creditGrade(w, id)];
+  const c = w.companies[id]!;
+  const bump = c.rateBumpUntil > w.month ? c.rateBump : 0;
+  return w.baseRate + SPREAD[creditGrade(w, id)] + bump;
 }
 
 /** How much more a company can borrow (70% loan-to-value ceiling). */
 export function creditLimit(w: World, id: CompanyId): number {
-  const c = w.companies[id];
+  const c = w.companies[id]!;
   if (c.status === "default" || c.status === "bankrupt") return 0;
   return Math.max(0, 0.7 * portfolioValue(w, id) - c.debt);
 }
-
-const OWNER_LABEL: Record<OwnerId, string> = { you: "Your", ashcombe: "Ashcombe's", locals: "A local" };
 
 /**
  * Transfer a parcel at `price`. Records the sale as a comparable and
@@ -121,25 +165,25 @@ const OWNER_LABEL: Record<OwnerId, string> = { you: "Your", ashcombe: "Ashcombe'
 export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: string): void {
   const v = value(w, p);
   const seller = p.owner;
-  if (seller !== "locals") {
-    const c = w.companies[seller];
+  if (seller !== LOCALS) {
+    const c = w.companies[seller]!;
     // Pay down the share of debt secured on this parcel.
     const pv = portfolioValue(w, seller);
     const payoff = pv > 0 ? Math.min(c.debt, (c.debt * v) / pv) : 0;
     c.debt -= payoff;
     c.cash += price - payoff;
   }
-  if (buyer !== "locals") w.companies[buyer].cash -= price;
+  if (buyer !== LOCALS) w.companies[buyer]!.cash -= price;
 
   p.owner = buyer;
   p.ask = null;
   p.frozenUntil = 0;
-  // A company buying the parcel it already operates on stops paying itself rent.
   w.offers = w.offers.filter((o) => o.parcel !== p.id);
 
   const c = clamp(price / v - 1, -B.compSaleCap, B.compSaleCap);
   const pct = Math.round((price / v) * 100);
-  const text = `${OWNER_LABEL[buyer]} ${how} at ${p.code} at ${pct}% of value`;
+  const who = buyer === LOCALS ? "A local" : buyer === YOU ? "Your" : `${label(w, buyer)}'s`;
+  const text = `${who} ${how} at ${p.code} at ${pct}% of value`;
   for (const q of w.parcels) {
     const d = dist(p, q);
     let delta: number;
@@ -157,7 +201,7 @@ export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: st
 }
 
 export function emptyLedger(month: number): MonthLedger {
-  return { month, rentIn: 0, revenue: 0, rentOut: 0, wages: 0, tax: 0, upkeep: 0, interest: 0, estate: 0, other: 0, net: 0, cash: 0 };
+  return { month, rentIn: 0, revenue: 0, rentOut: 0, wages: 0, tax: 0, upkeep: 0, interest: 0, estate: 0, services: 0, other: 0, net: 0, cash: 0 };
 }
 
 /** Compute one month of accounts for a company without applying it. */
@@ -169,23 +213,24 @@ export function monthAccounts(w: World, c: Company): MonthLedger {
     if (p.owner === c.id) {
       l.tax += (p.assessed * B.taxRate) / 12;
       l.upkeep += (value(w, p) * B.upkeepRate) / 12;
-      if (t && t.op !== c.id) l.rentIn += p.rent;
+      if (t && t.op !== c.id) l.rentIn += rentPaid(w, p);
     }
     if (t && t.op === c.id) {
       shops++;
       l.revenue += tenantRevenue(w, p);
-      if (p.owner !== c.id) l.rentOut += p.rent;
+      if (p.owner !== c.id) l.rentOut += rentPaid(w, p);
     }
   }
   l.wages = shops > 0 ? c.wages * wageIndex(w) * w.priceLevel : 0;
   l.interest = (c.debt * interestRate(w, c.id)) / 12;
   l.estate = c.allowance;
+  l.services = (c.lawyers ? B.lawyersFee : 0) + (c.pr ? B.prFee : 0);
   l.other = c.pendingOther;
-  l.net = l.rentIn + l.revenue - l.rentOut - l.wages - l.tax - l.upkeep - l.interest - l.estate + l.other;
+  l.net = l.rentIn + l.revenue - l.rentOut - l.wages - l.tax - l.upkeep - l.interest - l.estate - l.services + l.other;
   return l;
 }
 
-/** Average net over the last n closed months (falls back to a projection). */
+/** Average operating net over the last n closed months (falls back to a projection). */
 export function avgNet(w: World, c: Company, n = 3): number {
   const recent = c.ledger.slice(-n);
   if (recent.length === 0) return monthAccounts(w, c).net;
@@ -208,4 +253,15 @@ export function statusFor(w: World, c: Company): Status {
   if (r < 2) return "distressed";
   if (r < 6) return "strained";
   return "healthy";
+}
+
+/** One-off spending: leaves cash now, shows as "other" on this month's ledger. */
+export function spend(c: Company, amount: number): void {
+  c.cash -= amount;
+  c.pendingOther -= amount;
+}
+
+/** Does `viewer` have insider intel on `target` right now? */
+export function hasIntel(w: World, viewer: CompanyId, target: CompanyId): boolean {
+  return (w.companies[viewer]?.intel[target] ?? -1) > w.month;
 }

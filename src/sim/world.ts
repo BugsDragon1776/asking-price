@@ -1,19 +1,167 @@
-// Scenario setup for the vertical slice: "Squeeze the Heir".
-// One district (Brasswick, 6 x 10 parcels), you vs Barnaby Ashcombe III.
+// Scenarios. Story: "Squeeze the Heir" (Brasswick, you vs Barnaby Ashcombe III).
+// Sandbox: a bigger Brasswick with 1-10 procedurally generated rivals.
 
 import { B, clamp, marketRent, monthAccounts, potentialRevenue, value } from "./economy";
-import { range, type RngState } from "./rng";
-import type { BillDef, BillId, Company, Councillor, Parcel, Use, World } from "./types";
+import { BACKGROUNDS, STORY_RIVALS, makeCompany, makePlayer, procgenRivals, type RivalSeed } from "./personas";
+import { next, pick, range, type RngState } from "./rng";
+import { personName, rollTrait } from "./tenants";
+import { councillors } from "./bills";
+import { LOCALS, YOU, type Archetype, type Background, type Company, type Parcel, type Use, type World } from "./types";
 
-export const SAVE_VERSION = 1;
+export { BILLS } from "./bills";
+
+export const SAVE_VERSION = 2;
 export const SCENARIO_MONTHS = 60;
 export const START_YEAR = 2031;
 export const COLS = 6;
 export const ROWS = 10;
-/** Lark Street, the retail spine, runs north-south through columns 2 and 3. */
+/** Lark Street, the retail spine, runs north-south between these columns (story map). */
 export const MAIN_COLS = [2, 3];
 
+/** The two columns that flank Lark Street on this map. */
+export function streetCols(w: World): [number, number] {
+  const left = Math.floor(w.w / 2) - 1;
+  return [left, left + 1];
+}
+
 export const PRIME = { x: 2, y: 0 };
+const ROW_LETTER = "ABCDEFGHIJKLMNOP";
+
+const LAND: Record<Use, number> = { housing: 235000, retail: 270000, office: 320000 };
+
+const NPC_NAMES: Record<Use, string[]> = {
+  housing: [],
+  retail: ["Record shop", "Taqueria", "Vintage clothes", "Bike repair", "Bakery", "Bookshop", "Tattoo parlour", "Late-night diner", "Grocer", "Laundromat"],
+  office: ["Ad agency", "Law chambers", "Design studio", "Insurance brokers", "Start-up loft", "Accountants"],
+};
+
+const SHOP_NAMES = ["Fine Goods", "Tea Room", "Hatters", "Provisions", "Wine Bar", "Market", "Coffee Co.", "Outfitters", "Deli", "Barbers"];
+
+function desirFor(r: RngState, x: number, y: number, cols: number, rows: number, main: number[]): Record<Use, number> {
+  const onMain = main.includes(x);
+  const north = (rows - 1 - y) / (rows - 1); // 1 at the Ledger Square edge
+  const edge = x === 0 || x === cols - 1;
+  const n = () => range(r, -7, 7);
+  return {
+    housing: clamp(48 + (onMain ? -14 : 8) + (edge ? 8 : 0) - north * 12 + n(), 5, 95),
+    retail: clamp(40 + (onMain ? 30 : -12) + north * 6 + n(), 5, 95),
+    office: clamp(30 + north * 45 + (onMain ? 6 : 0) + n(), 5, 95),
+  };
+}
+
+function useFor(x: number, y: number, d: Record<Use, number>, main: number[]): Use {
+  if (y <= 1) return "office";
+  if (main.includes(x)) return "retail";
+  return d.housing >= d.retail ? "housing" : "retail";
+}
+
+function emptyWorld(seed: number, mode: World["mode"], scenario: string, cols: number, rows: number, months: number): World {
+  const rng: RngState = { s: seed | 0 };
+  const main = [Math.floor(cols / 2) - 1, Math.floor(cols / 2)];
+  const parcels: Parcel[] = [];
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const desir = desirFor(rng, x, y, cols, rows, main);
+      const use = useFor(x, y, desir, main);
+      parcels.push({
+        id: parcels.length,
+        x,
+        y,
+        code: `${ROW_LETTER[y]}-${x + 1}`,
+        use,
+        land: LAND[use] * range(rng, 0.9, 1.1),
+        desir,
+        comp: 0,
+        assessed: 0,
+        owner: LOCALS,
+        tenant: null,
+        rent: 0,
+        leasePhase: Math.floor(range(rng, 0, 6)),
+        vacantFor: 0,
+        boardedUntil: 0,
+        ask: null,
+        listedAt: 0,
+        frozenUntil: 0,
+        mods: [],
+        causes: [],
+      });
+    }
+  }
+  return {
+    version: SAVE_VERSION,
+    seed,
+    rng,
+    mode,
+    scenario,
+    month: 0,
+    months,
+    w: cols,
+    h: rows,
+    parcels,
+    order: [YOU],
+    companies: {},
+    demand: 1,
+    priceLevel: 1,
+    baseRate: B.baseRate,
+    offers: [],
+    councillors: councillors(),
+    bill: null,
+    billsDone: [],
+    effects: [],
+    news: [],
+    events: [],
+    decisions: [],
+    nextId: 1,
+    outcome: null,
+  };
+}
+
+/** Independent tenants everywhere, at market rent with a 15-21% rent burden. */
+function letEverything(w: World): void {
+  let i = 0;
+  for (const p of w.parcels) {
+    if (p.tenant) continue;
+    const name = p.use === "housing" ? personName(w) : NPC_NAMES[p.use][i++ % NPC_NAMES[p.use].length]!;
+    p.tenant = { op: LOCALS, name, scale: 1, trait: rollTrait(w) };
+    p.assessed = value(w, p);
+    p.rent = marketRent(w, p);
+    p.tenant.scale = p.rent / (range(w.rng, 0.15, 0.21) * potentialRevenue(w, p));
+  }
+}
+
+function openShop(w: World, p: Parcel, c: Company, name: string, burden = 0.16): void {
+  p.use = "retail";
+  p.assessed = value(w, p);
+  p.rent = marketRent(w, p);
+  p.tenant = { op: c.id, name, scale: p.rent / (burden * potentialRevenue(w, p)) };
+}
+
+/** Debt at a loan-to-value ratio, wages set so the company clears `targetNet` a month. */
+function calibrate(w: World, c: Company, ltv: number, targetNet: number): void {
+  c.debt = Math.round(w.parcels.filter((p) => p.owner === c.id).reduce((s, p) => s + value(w, p), 0) * ltv);
+  const l = monthAccounts(w, c);
+  if (w.parcels.some((p) => p.tenant?.op === c.id)) {
+    c.wages = Math.round(l.revenue + l.rentIn - l.rentOut - l.tax - l.upkeep - l.interest - c.allowance - targetNet);
+  }
+}
+
+function addCompany(w: World, c: Company): void {
+  w.companies[c.id] = c;
+  if (!w.order.includes(c.id)) w.order.push(c.id);
+}
+
+function startPlayer(w: World, bg: Background, homes: { x: number; y: number }[]): void {
+  addCompany(w, makePlayer(bg));
+  const spots = bg === "heir" ? homes.slice(0, 3) : homes.slice(0, 1);
+  for (const s of spots) w.parcels[s.y * w.w + s.x]!.owner = YOU;
+}
+
+function intro(w: World): void {
+  w.news.push({ month: 0, paper: "Gutter Press", text: "Brasswick rents 'reasonable', says man who owns most of Brasswick", tone: "info" });
+}
+
+// ---------------------------------------------------------------- story
+
 const ASHCOMBE_LAND = [
   { x: 5, y: 2 },
   { x: 0, y: 4 },
@@ -24,7 +172,6 @@ const ASHCOMBE_SHOPS = [
   { x: 2, y: 7, name: "The Ashcombe Tea Room" },
   { x: 3, y: 8, name: "Ashcombe & Daughters, Hatters" },
 ];
-const YOUR_START = { x: 4, y: 3 };
 const START_LISTINGS = [
   { x: 3, y: 6, mult: 1.18 },
   { x: 1, y: 7, mult: 1.15 },
@@ -32,199 +179,108 @@ const START_LISTINGS = [
   { x: 4, y: 9, mult: 1.2 },
 ];
 
-export const BILLS: Record<BillId, BillDef> = {
-  noise: {
-    id: "noise",
-    title: "Brasswick Quiet Nights Ordinance",
-    blurb: "Shops and bars close at 9 p.m. Residents sleep; Lark Street's tills go quiet.",
-    effect: { housing: 14, retail: -16, office: 2 },
-  },
-  plaza: {
-    id: "plaza",
-    title: "Lark Street Pedestrian Plaza",
-    blurb: "Close Lark Street to cars. Foot traffic up, deliveries and commuters furious.",
-    effect: { housing: -4, retail: 14, office: -6 },
-  },
-  towers: {
-    id: "towers",
-    title: "Brasswick North Office Upzoning",
-    blurb: "Let the towers creep south from Ledger Square. Neighbours lose their light.",
-    effect: { housing: -8, retail: 2, office: 15 },
-  },
-};
-
-function councillors(): Councillor[] {
-  const c = (
-    id: string,
-    name: string,
-    ward: string,
-    wants: string,
-    lean: Record<BillId, number>,
-    price: number,
-    heat: number,
-    buyable = true,
-  ): Councillor => ({ id, name, ward, wants, lean, price, heat, buyable, lobbied: 0 });
-  return [
-    c("vane", "Prudence Vane-Whitlock", "Gilt Hill", "Heritage, quiet", { noise: 0.7, plaza: 0.45, towers: 0.1 }, 12000, 3),
-    c("pell", "Garrison Pell", "Ledger Sq.", "Low taxes", { noise: 0.4, plaza: 0.42, towers: 0.62 }, 6000, 4),
-    c("brack", "Wendell Brack", "Sump", "Reform. Can't be bought", { noise: 0.56, plaza: 0.48, towers: 0.35 }, 0, 0, false),
-    c("rusk", '"Big" Dale Rusk', "Kilnworks", "Jobs, unions", { noise: 0.3, plaza: 0.55, towers: 0.6 }, 10000, 5),
-    c("okafor", "Marisol Okafor-Finch", "Pinemoss", "Schools, safety", { noise: 0.74, plaza: 0.5, towers: 0.4 }, 9000, 1),
-    c("lark", "Teddy Lark", "Brasswick", "Nightlife, himself", { noise: 0.05, plaza: 0.62, towers: 0.42 }, 4000, 6),
-    c("halvorsen", "Dr. Ines Halvorsen", "Quill Heights", "Innovation, transit", { noise: 0.4, plaza: 0.56, towers: 0.7 }, 11000, 1),
-  ];
-}
-
-const ROW_LETTER = "ABCDEFGHIJ";
-
-function desirFor(r: RngState, x: number, y: number): Record<Use, number> {
-  const onMain = MAIN_COLS.includes(x);
-  const north = (ROWS - 1 - y) / (ROWS - 1); // 1 at the Ledger Square edge
-  const edge = x === 0 || x === COLS - 1;
-  const n = () => range(r, -7, 7);
-  return {
-    housing: clamp(48 + (onMain ? -14 : 8) + (edge ? 8 : 0) - north * 12 + n(), 5, 95),
-    retail: clamp(40 + (onMain ? 30 : -12) + north * 6 + n(), 5, 95),
-    office: clamp(30 + north * 45 + (onMain ? 6 : 0) + n(), 5, 95),
-  };
-}
-
-function useFor(x: number, y: number, d: Record<Use, number>): Use {
-  if (y <= 1) return "office";
-  if (MAIN_COLS.includes(x)) return "retail";
-  return d.housing >= d.retail ? "housing" : "retail";
-}
-
-const LAND: Record<Use, number> = { housing: 235000, retail: 270000, office: 320000 };
-
-const NPC_NAMES: Record<Use, string[]> = {
-  housing: ["Walk-up flats", "Row houses", "Artists' lofts", "Duplex", "Studio flats", "Boarding house"],
-  retail: ["Record shop", "Taqueria", "Vintage clothes", "Bike repair", "Bakery", "Bookshop", "Tattoo parlour", "Late-night diner"],
-  office: ["Ad agency", "Law chambers", "Design studio", "Insurance brokers", "Start-up loft"],
-};
-
-export function newWorld(seed: number): World {
-  const rng: RngState = { s: seed | 0 };
-  const parcels: Parcel[] = [];
-  for (let y = 0; y < ROWS; y++) {
-    for (let x = 0; x < COLS; x++) {
-      const desir = desirFor(rng, x, y);
-      const use = useFor(x, y, desir);
-      const isPrime = x === PRIME.x && y === PRIME.y;
-      if (isPrime) desir.office = 88;
-      parcels.push({
-        id: parcels.length,
-        x,
-        y,
-        code: `${ROW_LETTER[y]}-${x + 1}`,
-        use,
-        land: LAND[use] * range(rng, 0.9, 1.1) * (isPrime ? 1.6 : 1),
-        desir,
-        comp: 0,
-        assessed: 0,
-        owner: "locals",
-        tenant: null,
-        rent: 0,
-        leasePhase: Math.floor(range(rng, 0, 6)),
-        vacantFor: 0,
-        ask: null,
-        listedAt: 0,
-        frozenUntil: 0,
-        causes: [],
-        ...(isPrime ? { prime: true, name: "The Ashcombe Building" } : {}),
-      });
-    }
-  }
-  const at = (x: number, y: number) => parcels[y * COLS + x]!;
-
-  const mk = (id: "you" | "ashcombe", name: string, cash: number): Company => ({
-    id,
-    name,
-    cash,
-    debt: 0,
-    status: "healthy",
-    missed: 0,
-    wages: 0,
-    allowance: 0,
-    pendingOther: 0,
-    ledger: [],
-  });
-
-  const w: World = {
-    version: SAVE_VERSION,
-    seed,
-    rng,
-    month: 0,
-    w: COLS,
-    h: ROWS,
-    parcels,
-    companies: { you: mk("you", "You", 600000), ashcombe: mk("ashcombe", "Ashcombe Estates", 30000) },
-    demand: 1,
-    priceLevel: 1,
-    baseRate: B.baseRate,
-    heat: 0,
-    offers: [],
-    councillors: councillors(),
-    bill: null,
-    billsDone: [],
-    effects: [],
-    news: [],
-    events: [],
-    outcome: null,
-  };
-
-  // Ownership.
-  at(PRIME.x, PRIME.y).owner = "ashcombe";
-  for (const a of ASHCOMBE_LAND) at(a.x, a.y).owner = "ashcombe";
-  at(YOUR_START.x, YOUR_START.y).owner = "you";
-
-  // Tenants: independents everywhere, Ashcombe runs three shops on rented land.
-  let i = 0;
-  for (const p of parcels) {
-    const names = NPC_NAMES[p.use];
-    p.tenant = { op: "locals", name: names[i++ % names.length]!, scale: 1 };
-    p.assessed = value(w, p);
-    p.rent = marketRent(w, p);
-    // Pick a scale that puts the starting rent burden at 15-21%.
-    p.tenant.scale = p.rent / (range(rng, 0.15, 0.21) * potentialRevenue(w, p));
-  }
-  for (const s of ASHCOMBE_SHOPS) {
-    const p = at(s.x, s.y);
-    p.use = "retail";
-    p.assessed = value(w, p);
-    p.rent = marketRent(w, p);
-    p.tenant = { op: "ashcombe", name: s.name, scale: p.rent / (0.16 * potentialRevenue(w, p)) };
-  }
+/** Story scenario 1: Squeeze the Heir. */
+export function newStory(seed: number, bg: Background = "newcomer"): World {
+  const w = emptyWorld(seed, "story", "heir", COLS, ROWS, SCENARIO_MONTHS);
+  const at = (x: number, y: number) => w.parcels[y * COLS + x]!;
   const prime = at(PRIME.x, PRIME.y);
-  prime.tenant = { op: "locals", name: "Fennimore & Crane, Solicitors", scale: prime.tenant!.scale };
+  prime.prime = true;
+  prime.name = "The Ashcombe Building";
+  prime.desir.office = 88;
+  prime.land *= 1.6;
 
-  // Ashcombe: 50% loan-to-value, wages calibrated so he clears about $900 a month.
-  const ash = w.companies.ashcombe;
-  let v = 0;
-  for (const p of parcels) if (p.owner === "ashcombe") v += value(w, p);
-  ash.debt = Math.round(v * 0.5);
-  const before = monthAccounts(w, ash);
-  ash.wages = Math.round(before.revenue + before.rentIn - before.rentOut - before.tax - before.upkeep - before.interest - 900) - 1500;
+  startPlayer(w, bg, [
+    { x: 4, y: 3 },
+    { x: 0, y: 8 },
+    { x: 4, y: 5 },
+  ]);
+  const ash = makeCompany(STORY_RIVALS[0]!, 0, 30000, null);
+  addCompany(w, ash);
+  prime.owner = ash.id;
+  for (const a of ASHCOMBE_LAND) at(a.x, a.y).owner = ash.id;
+
+  letEverything(w);
+  for (const s of ASHCOMBE_SHOPS) openShop(w, at(s.x, s.y), ash, s.name);
+  prime.tenant = { op: LOCALS, name: "Fennimore & Crane, Solicitors", scale: prime.tenant!.scale, trait: "model" };
+
   ash.allowance = 1500;
+  calibrate(w, ash, 0.5, 900);
 
   for (const l of START_LISTINGS) {
     const p = at(l.x, l.y);
-    p.ask = Math.round(value(w, p) * l.mult / 1000) * 1000;
-    p.listedAt = 0;
+    p.ask = Math.round((value(w, p) * l.mult) / 1000) * 1000;
   }
+  w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: "ASHCOMBE HEIR VOWS FAMILY BUILDING 'WILL NEVER BE SOLD, EXCEPT PERHAPS TO A DUKE'", tone: "info" });
+  intro(w);
+  return w;
+}
 
-  w.news.push({
-    month: 0,
-    paper: "The Lienhaven Ledger",
-    text: "ASHCOMBE HEIR VOWS FAMILY BUILDING 'WILL NEVER BE SOLD, EXCEPT PERHAPS TO A DUKE'",
-    tone: "info",
+/** Back-compat for tests and old call sites. */
+export function newWorld(seed: number): World {
+  return newStory(seed);
+}
+
+// ---------------------------------------------------------------- sandbox
+
+const START_CASH: Record<Archetype, number> = { heir: 40000, disruptor: 260000, fixer: 120000, ledger: 420000, conglomerate: 650000, brand: 160000 };
+const LAND_COUNT: Record<Archetype, [number, number]> = { heir: [3, 5], disruptor: [1, 2], fixer: [2, 3], ledger: [2, 4], conglomerate: [4, 6], brand: [2, 3] };
+const SHOP_COUNT: Record<Archetype, [number, number]> = { heir: [2, 3], disruptor: [3, 4], fixer: [1, 2], ledger: [0, 0], conglomerate: [2, 3], brand: [2, 3] };
+const LTV: Record<Archetype, number> = { heir: 0.5, disruptor: 0.35, fixer: 0.4, ledger: 0.1, conglomerate: 0.45, brand: 0.4 };
+const NET: Record<Archetype, number> = { heir: 900, disruptor: -2500, fixer: 1500, ledger: 2500, conglomerate: 4000, brand: 1500 };
+
+function between(r: RngState, [lo, hi]: [number, number]): number {
+  return lo + Math.floor(next(r) * (hi - lo + 1));
+}
+
+export interface SandboxOptions {
+  rivals: number;
+  background: Background;
+}
+
+export function newSandbox(seed: number, opts: SandboxOptions): World {
+  const cols = 8;
+  const rows = 12;
+  const w = emptyWorld(seed, "sandbox", "sandbox", cols, rows, 0);
+  const n = Math.max(1, Math.min(10, Math.round(opts.rivals)));
+  const free = () => w.parcels.filter((p) => p.owner === LOCALS && !p.tenant);
+
+  // Player first, on a quiet edge.
+  const edges = w.parcels.filter((p) => (p.x === 0 || p.x === cols - 1) && p.y > 2).map((p) => ({ x: p.x, y: p.y }));
+  startPlayer(w, opts.background, [edges[3]!, edges[8]!, edges[12]!]);
+
+  const seeds: RivalSeed[] = procgenRivals(w.rng, n);
+  seeds.forEach((s, i) => {
+    const c = makeCompany(s, i, START_CASH[s.archetype] * range(w.rng, 0.8, 1.2), w.rng);
+    addCompany(w, c);
+    const pool = free().filter((p) => p.owner === LOCALS);
+    for (let k = between(w.rng, LAND_COUNT[s.archetype]); k > 0 && pool.length; k--) {
+      const p = pool.splice(Math.floor(next(w.rng) * pool.length), 1)[0]!;
+      p.owner = c.id;
+    }
   });
-  w.news.push({
-    month: 0,
-    paper: "Gutter Press",
-    text: "Brasswick rents 'reasonable', says man who owns most of Brasswick",
-    tone: "info",
+  letEverything(w);
+  // Shops go on rented land along and near Lark Street.
+  const [l, r] = streetCols(w);
+  seeds.forEach((s) => {
+    const c = w.companies[s.id]!;
+    const spots = w.parcels.filter((p) => p.owner === LOCALS && p.tenant?.op === LOCALS && Math.abs(p.x - (l + r) / 2) <= 1.5 && p.y >= 2);
+    for (let k = between(w.rng, SHOP_COUNT[s.archetype]); k > 0 && spots.length; k--) {
+      const p = spots.splice(Math.floor(next(w.rng) * spots.length), 1)[0]!;
+      openShop(w, p, c, `${c.short} ${pick(w.rng, SHOP_NAMES)}`, range(w.rng, 0.14, 0.18));
+    }
+    if (s.archetype === "heir") c.allowance = 1200;
+    calibrate(w, c, LTV[s.archetype], NET[s.archetype]);
   });
+
+  // A few listings to get going.
+  const locals = w.parcels.filter((p) => p.owner === LOCALS);
+  for (let k = 0; k < 5 && locals.length; k++) {
+    const p = locals.splice(Math.floor(next(w.rng) * locals.length), 1)[0]!;
+    p.ask = Math.round((value(w, p) * range(w.rng, 1.08, 1.2)) / 1000) * 1000;
+  }
+  w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: `${n} FIRMS CIRCLE BRASSWICK AS 'NEXT BIG THING' BUZZ GROWS`, tone: "info" });
+  w.news.push({ month: 0, paper: "Gutter Press", text: `New face in town: ${BACKGROUNDS[opts.background].name.replace("The ", "a ").toLowerCase()} with money to burn`, tone: "info" });
+  intro(w);
   return w;
 }
 
