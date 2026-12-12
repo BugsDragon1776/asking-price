@@ -1,4 +1,5 @@
 import type { RngState } from "./rng";
+import type { Good, Inventory, Site } from "./market";
 
 export type Use = "housing" | "retail" | "office";
 export const USES: readonly Use[] = ["housing", "retail", "office"];
@@ -147,6 +148,9 @@ export interface Company {
   /** Insider intel on other companies until this month. */
   intel: Record<CompanyId, number>;
   background?: Background;
+  inventory: Inventory;
+  /** Parcel where bought goods are delivered. */
+  depot: number | null;
 }
 
 export interface Offer {
@@ -261,4 +265,8 @@ export interface World {
   decisions: Decision[];
   nextId: number;
   outcome: Outcome;
+  sites: Site[];
+  /** Average price vs normal, per good (1 = normal). */
+  priceIndex: Partial<Record<Good, number>>;
+  marketBase: Partial<Record<Good, number>>;
 }

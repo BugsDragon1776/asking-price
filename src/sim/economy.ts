@@ -1,6 +1,7 @@
 // Valuation, comps, sales and company accounts. Formulas follow the design
 // doc (section 04): V = F x (1 + C), comps ripple and fade, assessed value lags.
 
+import { inputMult } from "./market";
 import { LOCALS, YOU, type Company, type CompanyId, type MonthLedger, type OwnerId, type Parcel, type Status, type Use, type World } from "./types";
 
 export const B = {
@@ -62,7 +63,7 @@ export function approvalMult(c: Company | undefined): number {
 export function tenantRevenue(w: World, p: Parcel): number {
   if (!p.tenant) return 0;
   const opCo = p.tenant.op !== LOCALS ? w.companies[p.tenant.op] : undefined;
-  return p.tenant.scale * potentialRevenue(w, p) * revenueMod(w, p) * approvalMult(opCo);
+  return p.tenant.scale * potentialRevenue(w, p) * revenueMod(w, p) * approvalMult(opCo) * inputMult(w, p);
 }
 
 /** Rent actually paid this month (after rent-free and payment-plan deals). */

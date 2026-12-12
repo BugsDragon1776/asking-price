@@ -112,6 +112,8 @@ export function makeCompany(seed: RivalSeed, index: number, cash: number, r: Rng
     rateBumpUntil: 0,
     grudges: {},
     intel: {},
+    inventory: {},
+    depot: null,
   };
 }
 
@@ -150,5 +152,7 @@ export function makePlayer(bg: Background): Company {
     grudges: {},
     intel: {},
     background: bg,
+    inventory: {},
+    depot: null,
   };
 }

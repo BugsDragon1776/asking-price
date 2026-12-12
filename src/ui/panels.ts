@@ -42,6 +42,7 @@ import {
   value,
   type BillId,
   type Company,
+  type Good,
   type Parcel,
   type Result,
   type SchemeId,
@@ -50,17 +51,20 @@ import {
 } from "../sim";
 import { exact, h, money, pct } from "./dom";
 
-export type Tab = "parcel" | "rival" | "hall" | "books" | "help";
+export type Tab = "parcel" | "rival" | "market" | "hall" | "books" | "help";
 
 export interface Ctx {
   w: World;
   selected: number | null;
   rival: string | null;
+  good: Good | null;
   sliders: Record<string, number>;
   act: (r: Result) => void;
   select: (id: number) => void;
   openRival: (id: string | null) => void;
   openDecision: (id: number) => void;
+  openGood: (g: Good | null) => void;
+  focusSite: (id: number) => void;
   rerender: () => void;
 }
 

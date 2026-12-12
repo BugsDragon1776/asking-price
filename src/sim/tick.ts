@@ -7,6 +7,7 @@ import { B, clamp, marketRent, monthAccounts, potentialRevenue, rentBurden, runw
 import { emit, say } from "./news";
 import { chance, pick, range } from "./rng";
 import { heatTick } from "./schemes";
+import { marketTick } from "./market";
 import { personName, rollTrait, tenantTick } from "./tenants";
 import { LOCALS, YOU, type Company, type Parcel, type Status, type World } from "./types";
 import { dateLabel } from "./world";
@@ -37,6 +38,7 @@ export function closeMonth(w: World): void {
   }
   if (w.month % 3 === 0) for (const p of w.parcels) p.assessed += 0.5 * (value(w, p) - p.assessed);
 
+  marketTick(w);
   leases(w);
   vacancies(w);
   tenantTick(w);

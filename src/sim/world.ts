@@ -6,11 +6,12 @@ import { BACKGROUNDS, STORY_RIVALS, makeCompany, makePlayer, procgenRivals, type
 import { next, pick, range, type RngState } from "./rng";
 import { personName, rollTrait } from "./tenants";
 import { councillors } from "./bills";
+import { initMarket } from "./market";
 import { LOCALS, YOU, type Archetype, type Background, type Company, type Parcel, type Use, type World } from "./types";
 
 export { BILLS } from "./bills";
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 export const SCENARIO_MONTHS = 60;
 export const START_YEAR = 2031;
 export const COLS = 6;
@@ -113,6 +114,9 @@ function emptyWorld(seed: number, mode: World["mode"], scenario: string, cols: n
     decisions: [],
     nextId: 1,
     outcome: null,
+    sites: [],
+    priceIndex: {},
+    marketBase: {},
   };
 }
 
@@ -211,6 +215,7 @@ export function newStory(seed: number, bg: Background = "newcomer"): World {
     p.ask = Math.round((value(w, p) * l.mult) / 1000) * 1000;
   }
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: "ASHCOMBE HEIR VOWS FAMILY BUILDING 'WILL NEVER BE SOLD, EXCEPT PERHAPS TO A DUKE'", tone: "info" });
+  initMarket(w);
   intro(w);
   return w;
 }
@@ -280,6 +285,7 @@ export function newSandbox(seed: number, opts: SandboxOptions): World {
   }
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: `${n} FIRMS CIRCLE BRASSWICK AS 'NEXT BIG THING' BUZZ GROWS`, tone: "info" });
   w.news.push({ month: 0, paper: "Gutter Press", text: `New face in town: ${BACKGROUNDS[opts.background].name.replace("The ", "a ").toLowerCase()} with money to burn`, tone: "info" });
+  initMarket(w);
   intro(w);
   return w;
 }

@@ -12,12 +12,15 @@ import {
   newStory,
   serialize,
   type Background,
+  type Good,
+  parcelTile,
   type GameEvent,
   type Result,
   type World,
 } from "./sim";
 import { h, money } from "./ui/dom";
-import { createMap, type Overlay } from "./ui/map";
+import { createMap, type Overlay } from "./ui/iso";
+import { marketPanel } from "./ui/market";
 import { booksPanel, hallPanel, helpPanel, parcelPanel, rivalPanel, shownWorth, statusPill, type Ctx, type Tab } from "./ui/panels";
 
 declare const __APP_VERSION__: string;
@@ -34,6 +37,7 @@ let inMenu = !loadSlot(slot);
 let tab: Tab = "parcel";
 let selected: number | null = null;
 let rival: string | null = null;
+let good: Good | null = null;
 let overlay: Overlay = "owner";
 let speed = 0;
 let progress = 0;
@@ -75,7 +79,19 @@ const sheet = h("section", { class: "sheet" });
 const toast = h("div", { class: "toast" });
 app.append(topbar, progressBar, h("div", { class: "mapwrap" }, canvas, overlays), ticker, bannerBox, tabs, sheet, toast);
 
-const map = createMap(canvas, (id) => selectParcel(id), () => w);
+const map = createMap(
+  canvas,
+  (id) => selectParcel(id),
+  () => w,
+  (id) => {
+    const s = w.sites[id];
+    if (!s) return;
+    good = Object.keys(s.goods)[0] as Good;
+    tab = "market";
+    renderAll();
+    sheet.scrollTop = 0;
+  },
+);
 
 function selectParcel(id: number): void {
   selected = id;
@@ -89,9 +105,24 @@ function ctx(): Ctx {
     w,
     selected,
     rival,
+    good,
     sliders,
     act,
-    select: selectParcel,
+    select: (id) => {
+      const t = parcelTile(w, w.parcels[id]!);
+      map.focusTile(t.tx, t.ty);
+      selectParcel(id);
+    },
+    openGood: (g) => {
+      good = g;
+      tab = "market";
+      renderAll();
+      sheet.scrollTop = 0;
+    },
+    focusSite: (id) => {
+      const s = w.sites[id];
+      if (s) map.focusTile(s.tx + 1, s.ty + 1, 1.6);
+    },
     openRival: (id) => {
       rival = id;
       tab = "rival";
@@ -247,7 +278,8 @@ function renderTabs(): void {
   const list: [Tab, string][] = [
     ["parcel", "Parcel"],
     ["rival", w.order.length > 2 ? "Rivals" : "Rival"],
-    ["hall", "City Hall"],
+    ["market", "Market"],
+    ["hall", "Hall"],
     ["books", "Books"],
     ["help", "?"],
   ];
@@ -259,6 +291,7 @@ function renderTabs(): void {
           class: `tab ${tab === t ? "on" : ""}`,
           onclick: () => {
             if (t === "rival" && tab === "rival") rival = null;
+            else if (t === "market" && tab === "market") good = null;
             else if (t === "rival" && w.order.length === 2) rival = w.order[1]!;
             tab = t;
             renderAll();
@@ -275,7 +308,7 @@ function renderSheet(): void {
   const scroll = sheet.scrollTop;
   const c = ctx();
   const body =
-    tab === "parcel" ? parcelPanel(c) : tab === "rival" ? rivalPanel(c) : tab === "hall" ? hallPanel(c) : tab === "books" ? booksPanel(c) : helpPanel(w, VERSION, openMenu);
+    tab === "parcel" ? parcelPanel(c) : tab === "rival" ? rivalPanel(c) : tab === "market" ? marketPanel(c) : tab === "hall" ? hallPanel(c) : tab === "books" ? booksPanel(c) : helpPanel(w, VERSION, openMenu);
   sheet.replaceChildren(body);
   sheet.scrollTop = scroll;
 }
@@ -289,7 +322,7 @@ function renderAll(): void {
   // Don't rebuild the panel under the player's thumb while they drag a slider.
   const active = document.activeElement;
   if (!(active instanceof HTMLInputElement && sheet.contains(active))) renderSheet();
-  map.draw(w, selected, overlay);
+  map.draw(w, selected, overlay, tab === "market" ? good : null);
 }
 
 // ---------------------------------------------------------------- modals
@@ -445,6 +478,7 @@ function loadInto(n: number): void {
   inMenu = false;
   selected = null;
   rival = null;
+  good = null;
   banners = [];
   speed = 0;
   progress = 0;
@@ -542,6 +576,7 @@ function setupModal(n: number): void {
               inMenu = false;
               selected = null;
               rival = null;
+              good = null;
               banners = [];
               speed = 0;
               progress = 0;
