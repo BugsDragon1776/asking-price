@@ -6,6 +6,7 @@
 // phone. Text (price tags, labels) is drawn in screen space so it stays crisp.
 
 import { B, LOCALS, YOU, ask, layout, parcelTile, rentBurden, type CityLayout, type Good, type Parcel, type Site, type World } from "../sim";
+import { onArtReady, size, sprite, type SwapKind } from "./isoart";
 
 export type Overlay = "owner" | "comps" | "squeeze";
 
@@ -106,6 +107,8 @@ export function createMap(
   function ground(tx: number, ty: number, g: string): void {
     const { x, y } = iso(tx, ty);
     const k = hash(tx * 131 + ty * 7);
+    const art = g === "parcel" ? "g_plaza" : `g_${g}`;
+    if (sprite(n, art, x - TW / 2, y)) return;
     switch (g) {
       case "grass":
         diamond(x, y, TW / 2, TH / 2, C.grass[Math.floor(k * 3)]!);
@@ -201,6 +204,65 @@ export function createMap(
     return w.companies[owner]?.color ?? C.locals;
   }
 
+  const HOUSES = ["h_row", "h_walkup", "h_loft", "h_duplex"];
+  const OFFICES = ["o_low", "o_glass", "o_low"];
+  const SHOPS: [RegExp, string][] = [
+    [/caf|coffee|tea|roast/i, "r_cafe"],
+    [/record|tattoo|podcast/i, "r_records"],
+    [/bak/i, "r_bakery"],
+    [/book|bike/i, "r_books"],
+    [/vintage|boutique|concept|cloth|outfit|hat|groom|phone/i, "r_boutique"],
+    [/grocer|deli|market|provision|laundr/i, "r_grocer"],
+    [/diner|taqueria|ramen|wine|bar\b|kitchen/i, "r_diner"],
+  ];
+
+  function artName(w: World, p: Parcel, k: number): { name: string; swaps: [SwapKind, string][] } {
+    const own: [SwapKind, string][] = p.owner !== LOCALS ? [["roof", ownerColor(w, p.owner)]] : [];
+    if (p.prime) return { name: "prime_building", swaps: p.owner !== LOCALS ? [...own, ["flag", ownerColor(w, p.owner)]] : [] };
+    if (p.use === "office") return { name: OFFICES[Math.floor(k * OFFICES.length)]!, swaps: own };
+    if (p.use === "housing") return { name: HOUSES[Math.floor(k * HOUSES.length)]!, swaps: own };
+    const t = p.tenant;
+    if (!t) return { name: "r_vacant", swaps: own };
+    if (t.op !== LOCALS) {
+      const col = t.op === YOU ? C.you : w.companies[t.op]?.color ?? C.locals;
+      return { name: "r_company", swaps: [...own, ["company", col]] };
+    }
+    for (const [re, nm] of SHOPS) if (re.test(t.name)) return { name: nm, swaps: own };
+    return { name: "r_generic", swaps: own };
+  }
+
+  /** Paint a parcel from the sprite sheet. False if the art isn't loaded. */
+  function artParcel(w: World, p: Parcel, x: number, y: number, k: number): boolean {
+    const { name, swaps } = artName(w, p, k);
+    const sz = size(name);
+    if (!sz) return false;
+    const bottom = y + TH;
+    if (p.owner !== LOCALS) {
+      // Owner's colour as a thin rim on the plot.
+      n.strokeStyle = ownerColor(w, p.owner);
+      n.lineWidth = 1;
+      n.beginPath();
+      n.moveTo(x, y + 1.5);
+      n.lineTo(x + TW / 2 - 2.5, y + TH / 2);
+      n.lineTo(x, y + TH - 1.5);
+      n.lineTo(x - TW / 2 + 2.5, y + TH / 2);
+      n.closePath();
+      n.stroke();
+    }
+    sprite(n, name, x - TW / 2, bottom - sz[1], swaps);
+    if (!p.tenant && p.use !== "retail") {
+      const oz = size("ov_tolet");
+      if (oz) sprite(n, "ov_tolet", x - TW / 2, bottom - oz[1]);
+    }
+    if (p.boardedUntil > w.month) {
+      const bz = size("ov_boarded");
+      if (bz) sprite(n, "ov_boarded", x - TW / 2, bottom - bz[1]);
+    }
+    hits.push([x - 30, bottom - sz[1], x + 30, bottom, "p", p.id]);
+    heights.set(p.id, Math.max(12, sz[1] - TH - 4));
+    return true;
+  }
+
   function parcelBuilding(w: World, p: Parcel): void {
     const t = parcelTile(w, p);
     const { x, y } = iso(t.tx, t.ty);
@@ -209,6 +271,7 @@ export function createMap(
     const roof = ownerColor(w, p.owner);
     const vacant = !p.tenant;
     const litP = vacant ? 0 : 0.55;
+    if (artParcel(w, p, x, y, k)) return;
     // Ground plate: owner's colour edge.
     if (p.owner !== LOCALS) {
       diamond(x, y + 1, TW / 2 - 1, TH / 2 - 1, shade(roof, 0.55));
@@ -305,6 +368,11 @@ export function createMap(
     // 2x2 footprint; bottom vertex is under tile (tx+1, ty+1).
     const { x, y } = iso(s.tx + 1, s.ty + 1);
     const by = y + TH - 2;
+    const sz = size(s.sprite);
+    if (sz && sprite(n, s.sprite, x - sz[0] / 2, y + TH - sz[1])) {
+      hits.push([x - 60, y + TH - sz[1], x + 60, y + TH, "s", s.id]);
+      return;
+    }
     diamond(x, y - TH + 2, TW - 2, TH - 1, "#2c313c");
     const k = hash(s.id * 17 + 3);
     let wall = "#7a6a58";
@@ -392,6 +460,9 @@ export function createMap(
   function tower(tx: number, ty: number): void {
     const { x, y } = iso(tx, ty);
     const k = hash(tx * 53 + ty * 19);
+    const tn = k > 0.55 ? "o_tower" : "o_glass";
+    const tz = size(tn);
+    if (tz && sprite(n, tn, x - TW / 2, y + TH - tz[1])) return;
     const h = 50 + Math.floor(k * 70);
     const f = box(x, y + TH - 3, 24, 12, h, k > 0.5 ? "#3f5a78" : "#6a6560", k > 0.5 ? "#2f4560" : "#4a4744");
     windows(f.L, f.B, h, 8, tx * 7 + ty, 0.5);
@@ -401,6 +472,8 @@ export function createMap(
   function tree(tx: number, ty: number): void {
     const { x, y } = iso(tx, ty);
     const k = hash(tx * 11 + ty * 23);
+    const dz = size("d_tree");
+    if (dz && sprite(n, "d_tree", x - TW / 2, y + TH - dz[1])) return;
     const ox = Math.round((k - 0.5) * 20);
     n.fillStyle = "#3a2c22";
     n.fillRect(x + ox, y + 12, 2, 6);
@@ -710,6 +783,12 @@ export function createMap(
     clampPan();
     schedule();
   }
+
+  onArtReady(() => {
+    if (!L) return;
+    rebuild(getWorld());
+    schedule();
+  });
 
   return {
     draw(w, selected, ov, g = null) {

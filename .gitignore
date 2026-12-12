@@ -3,3 +3,4 @@ dist/
 *.log
 rts3ds-store-qr.png
 .claude/
+__pycache__/
