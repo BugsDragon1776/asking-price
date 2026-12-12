@@ -7,6 +7,8 @@ export * from "./schemes";
 export * from "./personas";
 export * from "./market";
 export * from "./city";
+export * from "./history";
+export * from "./industry";
 export { TRAIT_LABEL } from "./tenants";
 
 import type { World } from "./types";

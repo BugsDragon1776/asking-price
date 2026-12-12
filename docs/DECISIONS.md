@@ -38,3 +38,17 @@ These override the v0.1 PDF where they differ.
 
 ## Build priority
 Dirty tricks → rivals → districts → building → art and polish → balance.
+
+## December 2026 sprint: industry, markets, ownership, ambience
+
+**Asked for:** deeper supply chains, a market page with green and red prices, clearer ownership, cars on the streets, dirty tricks that can't flatten every rival, zoned conversions (industrial unit → paper mill), deliveries, a graph behind every number, and real staffing levels with strikes you can trigger on purpose.
+
+- **Everything shown on screen can be tapped.** Numbers open a stat sheet: a 36-month graph with a tap crosshair, the change over 12 months, and how the figure is built up. Rivals' figures stay locked until you buy intel. *Why:* the user asked to "tap any value and see a graph". It also follows Dustline's habit of putting tap-for-detail first.
+- **Colour has one meaning.** Green means good for you and red means bad. A price is green when it's below that house's normal level when buying, or above it when selling. Hauling is left out of the colour so that selling isn't always red.
+- **Dirty tricks are capped, not removed.** Dirty tricks are blocked once your heat is 80 or more. A victim is protected from further tricks for 8 months. Each repeat in a year costs 60% more and draws 30% more heat. Lawyered victims get half of the cases thrown out. AI rivals take a bridge loan before they default. *Why:* spamming tricks could bankrupt all three rivals within a year. Dirty play should stay the main path, but it has to be paced.
+- **Zoning is fixed per parcel** (residential, commercial, industrial). Conversions stay inside the zone. Rezoning through the council is a possible future feature. A new row of industrial units was added along the edge of the city.
+- **You run businesses yourself, with real staff.** The recommended crew is based on floor area. Short-staffing raises output per worker for 2–3 months. After that morale falls through grumbling, a union meeting and a strike vote. A strike lasts 2–4 months, spreads to workplaces in the same trade where morale is low (rivals' included), and hits the supply houses that sell that good. *The gambit:* run a works short-staffed, sell it before the vote, then buy into a rival town's version of the trade.
+- **Made goods follow their inputs.** Paper, clothing, bread and furniture are priced from the cost of what they're made from. Cornering linen pushes clothing above +15%, and every boutique feels it.
+- **Standing deliveries.** "Buy/sell N every month" at a supply house. A delivery skips a month if the price moves 25% against you. Vans and trucks drive each route on the map.
+- **Ambience.** Cars, vans, buses and pedestrians drive and walk on the roads. A strike puts a picket line with a brazier outside the factory. Scaffolding goes up during conversions, and a teal flag marks each roof you own. A "★ Mine" map view fades out everything that isn't yours.
+- **Saves reset** (save version 4), because the save format changed.

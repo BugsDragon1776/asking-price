@@ -7,11 +7,12 @@ import { next, pick, range, type RngState } from "./rng";
 import { personName, rollTrait } from "./tenants";
 import { councillors } from "./bills";
 import { initMarket } from "./market";
+import { recordHistory } from "./history";
 import { LOCALS, YOU, type Archetype, type Background, type Company, type Parcel, type Use, type World } from "./types";
 
 export { BILLS } from "./bills";
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 export const SCENARIO_MONTHS = 60;
 export const START_YEAR = 2031;
 export const COLS = 6;
@@ -28,12 +29,16 @@ export function streetCols(w: World): [number, number] {
 export const PRIME = { x: 2, y: 0 };
 const ROW_LETTER = "ABCDEFGHIJKLMNOP";
 
-const LAND: Record<Use, number> = { housing: 235000, retail: 270000, office: 320000 };
+const LAND: Record<Use, number> = { housing: 235000, retail: 270000, office: 320000, industry: 190000 };
+/** Rows of industrial estate along the south edge of the district. */
+export const IND_ROWS = 1;
+const SQFT: Record<Use, [number, number]> = { housing: [3000, 7000], retail: [1800, 4500], office: [6000, 16000], industry: [9000, 28000] };
 
 const NPC_NAMES: Record<Use, string[]> = {
   housing: [],
   retail: ["Record shop", "Taqueria", "Vintage clothes", "Bike repair", "Bakery", "Bookshop", "Tattoo parlour", "Late-night diner", "Grocer", "Laundromat"],
   office: ["Ad agency", "Law chambers", "Design studio", "Insurance brokers", "Start-up loft", "Accountants"],
+  industry: ["Joinery", "Van hire", "Print shop", "Cold store", "Scrap dealer", "Bottling plant", "Sign makers", "Tyre fitters"],
 };
 
 const SHOP_NAMES = ["Fine Goods", "Tea Room", "Hatters", "Provisions", "Wine Bar", "Market", "Coffee Co.", "Outfitters", "Deli", "Barbers"];
@@ -47,6 +52,7 @@ function desirFor(r: RngState, x: number, y: number, cols: number, rows: number,
     housing: clamp(48 + (onMain ? -14 : 8) + (edge ? 8 : 0) - north * 12 + n(), 5, 95),
     retail: clamp(40 + (onMain ? 30 : -12) + north * 6 + n(), 5, 95),
     office: clamp(30 + north * 45 + (onMain ? 6 : 0) + n(), 5, 95),
+    industry: clamp(20 - north * 15 + n(), 5, 95),
   };
 }
 
@@ -70,6 +76,8 @@ function emptyWorld(seed: number, mode: World["mode"], scenario: string, cols: n
         y,
         code: `${ROW_LETTER[y]}-${x + 1}`,
         use,
+        zone: use === "housing" ? "res" : use === "industry" ? "ind" : "com",
+        sqft: 0,
         land: LAND[use] * range(rng, 0.9, 1.1),
         desir,
         comp: 0,
@@ -117,7 +125,33 @@ function emptyWorld(seed: number, mode: World["mode"], scenario: string, cols: n
     sites: [],
     priceIndex: {},
     marketBase: {},
+    orders: [],
+    unrest: {},
   };
+}
+
+/** The industrial estate: extra rows along the south edge. Drawn from a separate stream so the rest of the town is unchanged. */
+function addEstate(w: World): void {
+  const r: RngState = { s: (w.seed * 7919 + 17) | 0 };
+  const rows = w.h;
+  for (let y = rows; y < rows + IND_ROWS; y++) {
+    for (let x = 0; x < w.w; x++) {
+      const desir = { housing: 10, retail: 12, office: 8, industry: clamp(55 + range(r, -10, 10), 5, 95) };
+      w.parcels.push({
+        id: w.parcels.length, x, y, code: `${ROW_LETTER[y]}-${x + 1}`, use: "industry", zone: "ind", sqft: 0,
+        land: LAND.industry * range(r, 0.9, 1.1), desir, comp: 0, assessed: 0, owner: LOCALS, tenant: null, rent: 0,
+        leasePhase: Math.floor(range(r, 0, 6)), vacantFor: 0, boardedUntil: 0, ask: null, listedAt: 0, frozenUntil: 0, mods: [], causes: [],
+      });
+    }
+  }
+  w.h = rows + IND_ROWS;
+  for (const p of w.parcels) {
+    const [lo, hi] = SQFT[p.use];
+    p.sqft = Math.round((lo + ((p.id * 2654435761) % 1000) / 1000 * (hi - lo)) / 100) * 100;
+  }
+  // A couple of the estate's units stand empty from the start.
+  const est = w.parcels.filter((p) => p.use === "industry");
+  for (let i = 0; i < est.length; i += 3) est[i]!.boardedUntil = -1;
 }
 
 /** Independent tenants everywhere, at market rent with a 15-21% rent burden. */
@@ -125,6 +159,11 @@ function letEverything(w: World): void {
   let i = 0;
   for (const p of w.parcels) {
     if (p.tenant) continue;
+    if (p.boardedUntil < 0) {
+      p.boardedUntil = 0;
+      p.assessed = value(w, p);
+      continue;
+    }
     const name = p.use === "housing" ? personName(w) : NPC_NAMES[p.use][i++ % NPC_NAMES[p.use].length]!;
     p.tenant = { op: LOCALS, name, scale: 1, trait: rollTrait(w) };
     p.assessed = value(w, p);
@@ -186,6 +225,7 @@ const START_LISTINGS = [
 /** Story scenario 1: Squeeze the Heir. */
 export function newStory(seed: number, bg: Background = "newcomer"): World {
   const w = emptyWorld(seed, "story", "heir", COLS, ROWS, SCENARIO_MONTHS);
+  addEstate(w);
   const at = (x: number, y: number) => w.parcels[y * COLS + x]!;
   const prime = at(PRIME.x, PRIME.y);
   prime.prime = true;
@@ -216,6 +256,7 @@ export function newStory(seed: number, bg: Background = "newcomer"): World {
   }
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: "ASHCOMBE HEIR VOWS FAMILY BUILDING 'WILL NEVER BE SOLD, EXCEPT PERHAPS TO A DUKE'", tone: "info" });
   initMarket(w);
+  recordHistory(w);
   intro(w);
   return w;
 }
@@ -246,6 +287,7 @@ export function newSandbox(seed: number, opts: SandboxOptions): World {
   const cols = 8;
   const rows = 12;
   const w = emptyWorld(seed, "sandbox", "sandbox", cols, rows, 0);
+  addEstate(w);
   const n = Math.max(1, Math.min(10, Math.round(opts.rivals)));
   const free = () => w.parcels.filter((p) => p.owner === LOCALS && !p.tenant);
 
@@ -286,6 +328,7 @@ export function newSandbox(seed: number, opts: SandboxOptions): World {
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: `${n} FIRMS CIRCLE BRASSWICK AS 'NEXT BIG THING' BUZZ GROWS`, tone: "info" });
   w.news.push({ month: 0, paper: "Gutter Press", text: `New face in town: ${BACKGROUNDS[opts.background].name.replace("The ", "a ").toLowerCase()} with money to burn`, tone: "info" });
   initMarket(w);
+  recordHistory(w);
   intro(w);
   return w;
 }

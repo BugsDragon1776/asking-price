@@ -39,7 +39,7 @@ describe("schemes", () => {
     expect(r.ok).toBe(true);
     expect(you.cash).toBe(cash - 8000);
     expect(you.heat).toBeCloseTo(7);
-    expect(shop.mods[0]!.mult).toBe(0.8);
+    expect(shop.mods[0]!.mult).toBe(0.85);
     expect(runScheme(w, YOU, "smear", { parcel: shop.id }).ok).toBe(false);
   });
 

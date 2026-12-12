@@ -40,7 +40,7 @@ describe("determinism", () => {
   });
 
   test("rejects saves from another version", () => {
-    const s = serialize(newWorld(1)).replace('"version":3', '"version":999');
+    const s = serialize(newWorld(1)).replace('"version":4', '"version":999');
     expect(deserialize(s)).toBeNull();
     expect(deserialize("not json")).toBeNull();
   });

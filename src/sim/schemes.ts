@@ -36,12 +36,29 @@ export const SCHEMES: Record<SchemeId, SchemeDef> = {
 
 export const SCHEME_ORDER: SchemeId[] = ["lawsuit", "poach", "intel", "rumour", "smear", "mould", "inspector", "sweetener"];
 
-/** The ex-cop background gets cheaper intel and inspectors. */
+/** Above this Heat no fixer will take your money. */
+export const HEAT_CEILING = 80;
+/** Months a business stays on guard after a trick. */
+export const GUARD_MONTHS = 8;
+
+/** How often c used this scheme in the last 12 months. */
+export function recentUses(w: World, by: CompanyId, id: SchemeId): number {
+  const log = w.companies[by]?.schemeLog?.[id] ?? [];
+  return log.filter((m) => w.month - m < 12).length;
+}
+
+/** The ex-cop background gets cheaper intel and inspectors. Repeat jobs cost more: word gets around. */
 export function schemeCost(w: World, by: CompanyId, id: SchemeId): number {
   const c = w.companies[by]!;
-  const base = SCHEMES[id].cost;
-  if (c.background === "excop" && (id === "intel" || id === "inspector")) return Math.round(base * 0.6);
-  return base;
+  let base = SCHEMES[id].cost * (1 + 0.6 * recentUses(w, by, id));
+  if (c.background === "excop" && (id === "intel" || id === "inspector")) base *= 0.6;
+  return Math.round(base / 500) * 500;
+}
+
+export function schemeHeat(w: World, by: CompanyId, id: SchemeId): number {
+  const c = w.companies[by]!;
+  const mult = (c.pr ? 0.7 : 1) * (c.background === "excop" ? 0.8 : 1) * (1 + 0.3 * recentUses(w, by, id));
+  return SCHEMES[id].heat * mult;
 }
 
 function victimOf(w: World, id: SchemeId, t: Target): CompanyId | null {
@@ -72,8 +89,11 @@ export function blocked(w: World, by: CompanyId, id: SchemeId, t: Target): strin
   if (victim === by) return "That's your own.";
   if (w.companies[victim]!.status === "bankrupt") return "They're already finished.";
   if (c.cash < schemeCost(w, by, id)) return `Costs $${schemeCost(w, by, id).toLocaleString()}.`;
+  if (s.tier >= 2 && c.heat >= HEAT_CEILING) return `Your Heat is ${Math.round(c.heat)}. Nobody will touch a job for you until it's under ${HEAT_CEILING}.`;
   if ("parcel" in t) {
     const p = w.parcels[t.parcel]!;
+    if ((s.on === "shop" || id === "inspector") && (p.guardUntil ?? 0) > w.month)
+      return `They're on guard after the last incident: cameras, a night watchman, a lawyer on call. Wait until ${monthName(p.guardUntil!)}.`;
     if (id === "lawsuit" && p.frozenUntil > w.month) return "Already tied up in court.";
     if (id === "poach" && !vacantMatch(w, by, p)) return `You need an empty ${p.use} unit to move them into.`;
     if ((id === "smear" || id === "mould") && p.mods.some((m) => m.until > w.month && m.mult < 1)) return "That business is already reeling.";
@@ -97,14 +117,24 @@ export function runScheme(w: World, by: CompanyId, id: SchemeId, t: Target): Sch
   const victim = victimOf(w, id, t)!;
   const v = w.companies[victim]!;
   spend(c, schemeCost(w, by, id));
-  const heatMult = (c.pr ? 0.7 : 1) * (c.background === "excop" ? 0.8 : 1);
-  c.heat = Math.min(100, c.heat + s.heat * heatMult);
+  c.heat = Math.min(100, c.heat + schemeHeat(w, by, id));
+  const log = ((c.schemeLog ??= {})[id] ??= []);
+  log.push(w.month);
+  while (log.length && w.month - log[0]! >= 12) log.shift();
   if (chance(w.rng, s.evidence)) c.evidence.push({ scheme: id, month: w.month, against: victim });
   const traced = chance(w.rng, s.traced);
   if (traced) v.grudges[by] = (v.grudges[by] ?? 0) + s.tier * 10;
 
   const p = "parcel" in t ? w.parcels[t.parcel]! : null;
   const place = p ? p.tenant?.name ?? p.code : "";
+  if (p && (s.on === "shop" || id === "inspector")) p.guardUntil = w.month + GUARD_MONTHS;
+  // Lawyered-up victims sometimes get it thrown out.
+  if (v.lawyers && (id === "inspector" || id === "lawsuit") && chance(w.rng, 0.5)) {
+    c.heat = Math.min(100, c.heat + 5);
+    v.grudges[by] = (v.grudges[by] ?? 0) + 10;
+    if (victim === YOU) emit(w, "attack", `Someone tried ${s.name.toLowerCase()} on you. Your lawyers got it thrown out.`, false, p?.id);
+    return { ok: true, msg: `${v.short}'s lawyers had it thrown out within a week. Your money's gone, and they're asking who paid.` };
+  }
   let msg = "";
   switch (id) {
     case "lawsuit":
@@ -133,19 +163,19 @@ export function runScheme(w: World, by: CompanyId, id: SchemeId, t: Target): Sch
       msg = `${v.short}'s bank is 'reviewing the relationship'. Their rate is up ${Math.round(v.rateBump * 100)} points.`;
       break;
     case "smear":
-      p!.mods.push({ mult: 0.8, until: w.month + 4, why: "Smear video" });
-      v.approval = Math.max(0, v.approval - 8);
-      msg = `The video about ${place} is everywhere. Sales down 20%.`;
+      p!.mods.push({ mult: 0.85, until: w.month + 3, why: "Smear video" });
+      v.approval = Math.max(0, v.approval - 6);
+      msg = `The video about ${place} is everywhere. Sales down 15% for 3 months.`;
       break;
     case "mould":
-      p!.mods.push({ mult: 0.55, until: w.month + 3, why: "Mould scandal" });
-      v.approval = Math.max(0, v.approval - 5);
-      msg = `Health scare at ${place}. Sales down 45%.`;
+      p!.mods.push({ mult: 0.65, until: w.month + 2, why: "Mould scandal" });
+      v.approval = Math.max(0, v.approval - 4);
+      msg = `Health scare at ${place}. Sales down 35% for 2 months.`;
       break;
     case "inspector":
       if (p!.tenant && p!.tenant.op !== LOCALS) {
-        p!.mods.push({ mult: 0, until: w.month + 2, why: "Closed by inspectors" });
-        msg = `${place} is closed by inspectors for 2 months.`;
+        p!.mods.push({ mult: 0.3, until: w.month + 1, why: "Shut for repairs after inspection" });
+        msg = `${place} is shut most of next month fixing 'violations'.`;
       } else {
         const name = p!.tenant!.name;
         p!.tenant = null;
@@ -172,6 +202,10 @@ export function runScheme(w: World, by: CompanyId, id: SchemeId, t: Target): Sch
   }
   if (s.tier >= 2 && chance(w.rng, 0.6)) say(w, "Gutter Press", headline(w, id, victim, traced ? by : null), "info");
   return { ok: true, msg };
+}
+
+function monthName(m: number): string {
+  return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m % 12]} ${2031 + Math.floor(m / 12)}`;
 }
 
 function headline(w: World, id: SchemeId, victim: CompanyId, by: CompanyId | null): string {

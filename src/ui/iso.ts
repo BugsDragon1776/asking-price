@@ -6,14 +6,27 @@
 // phone. Text (price tags, labels) is drawn in screen space so it stays crisp.
 
 import { B, LOCALS, YOU, ask, layout, parcelTile, rentBurden, type CityLayout, type Good, type Parcel, type Site, type World } from "../sim";
-import { onArtReady, size, sprite, type SwapKind } from "./isoart";
+import { anchor, onArtReady, size, source, sprite, topPoint, type Source, type SwapKind } from "./isoart";
+import { FACING, Traffic, type Trip, type VehicleKind } from "./traffic";
 
-export type Overlay = "owner" | "comps" | "squeeze";
+export type Overlay = "owner" | "mine" | "comps" | "squeeze";
 
 export interface MapView {
   draw(w: World, selected: number | null, overlay: Overlay, good?: Good | null): void;
   resize(): void;
   focusTile(tx: number, ty: number, zoom?: number): void;
+  /** Delivery vehicles shuttling between two points; replaces any previous set. */
+  trips(list: Trip[]): void;
+}
+
+/** A recorded sprite blit: native-pixel destination and a depth key (tile centre sum). */
+interface Item {
+  src: Source;
+  x: number;
+  y: number;
+  d: number;
+  /** Faded (the "Mine" overlay greys out everyone else's buildings). */
+  a?: number;
 }
 
 const TW = 64;
@@ -87,6 +100,16 @@ export function createMap(
   let hits: [number, number, number, number, "p" | "s", number][] = [];
   /** Building height per parcel id, for selection outlines and tags. */
   const heights = new Map<number, number>();
+  /** Buildings, sites, trees: replayed every frame so moving things tuck behind them. */
+  let list: Item[] = [];
+  let fade = 1;
+  let curOverlay: Overlay = "owner";
+  let curDepth = 0;
+  let traffic: Traffic | null = null;
+  let pendingTrips: Trip[] = [];
+  /** Supply-house chimneys (native px) that puff smoke. */
+  let chimneys: { x: number; y: number; k: number }[] = [];
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const originX = () => (L ? L.H * (TW / 2) : 0);
   const iso = (tx: number, ty: number) => ({ x: originX() + (tx - ty) * (TW / 2), y: TOP + (tx + ty) * (TH / 2) });
@@ -199,6 +222,14 @@ export function createMap(
     }
   }
 
+  /** Record a sprite at native (x, y) at the current depth. False if the art isn't available. */
+  function put(name: string, x: number, y: number, swaps: [SwapKind, string][] = []): boolean {
+    const src = source(name, swaps);
+    if (!src) return false;
+    list.push({ src, x: Math.round(x), y: Math.round(y), d: curDepth, a: fade < 1 ? fade : undefined });
+    return true;
+  }
+
   function ownerColor(w: World, owner: string): string {
     if (owner === LOCALS) return C.locals;
     return w.companies[owner]?.color ?? C.locals;
@@ -216,8 +247,15 @@ export function createMap(
     [/diner|taqueria|ramen|wine|bar\b|kitchen/i, "r_diner"],
   ];
 
+  const WORKS_ART: Record<string, string> = {
+    papermill: "i_papermill", garment: "i_garment", bakery: "i_bakery", furniture: "i_furniture",
+    cafe: "r_cafe", bakeshop: "r_bakery", boutique: "r_boutique", grocer: "r_grocer", diner: "r_diner", furnishop: "r_generic",
+  };
+
   function artName(w: World, p: Parcel, k: number): { name: string; swaps: [SwapKind, string][] } {
     const own: [SwapKind, string][] = p.owner !== LOCALS ? [["roof", ownerColor(w, p.owner)]] : [];
+    if (p.works && WORKS_ART[p.works.kind] && size(WORKS_ART[p.works.kind]!)) return { name: WORKS_ART[p.works.kind]!, swaps: own };
+    if (p.use === "industry") return { name: p.tenant ? "i_workshop" : "i_shed", swaps: own };
     if (p.prime) return { name: "prime_building", swaps: p.owner !== LOCALS ? [...own, ["flag", ownerColor(w, p.owner)]] : [] };
     if (p.use === "office") return { name: OFFICES[Math.floor(k * OFFICES.length)]!, swaps: own };
     if (p.use === "housing") return { name: HOUSES[Math.floor(k * HOUSES.length)]!, swaps: own };
@@ -249,14 +287,31 @@ export function createMap(
       n.closePath();
       n.stroke();
     }
-    sprite(n, name, x - TW / 2, bottom - sz[1], swaps);
-    if (!p.tenant && p.use !== "retail") {
-      const oz = size("ov_tolet");
-      if (oz) sprite(n, "ov_tolet", x - TW / 2, bottom - oz[1]);
+    fade = curOverlay === "mine" && p.owner !== YOU && p.tenant?.op !== YOU ? 0.35 : 1;
+    put(name, x - TW / 2, bottom - sz[1], swaps);
+    const building = p.build && p.build.until > w.month;
+    if (building) {
+      const sz2 = size("ov_scaffold");
+      if (sz2) put("ov_scaffold", x - TW / 2, bottom - sz2[1]);
     }
-    if (p.boardedUntil > w.month) {
+    if (p.works && p.works.strikeUntil > w.month) {
+      const pz = size("ov_picket");
+      if (pz) put("ov_picket", x - TW / 2, bottom - pz[1]);
+    }
+    if (p.owner === YOU) {
+      // A teal pennant on every roof you own.
+      const fz = size("ov_flag");
+      const an = anchor("ov_flag");
+      if (fz) put("ov_flag", x + 4 - (an?.[0] ?? 1), bottom - sz[1] + 8 - (an?.[1] ?? 15), [["flag", C.you]]);
+    }
+    fade = 1;
+    if (!building && !p.tenant && p.use !== "retail" && p.use !== "industry") {
+      const oz = size("ov_tolet");
+      if (oz) put("ov_tolet", x - TW / 2, bottom - oz[1]);
+    }
+    if (p.boardedUntil > w.month && !building) {
       const bz = size("ov_boarded");
-      if (bz) sprite(n, "ov_boarded", x - TW / 2, bottom - bz[1]);
+      if (bz) put("ov_boarded", x - TW / 2, bottom - bz[1]);
     }
     hits.push([x - 30, bottom - sz[1], x + 30, bottom, "p", p.id]);
     heights.set(p.id, Math.max(12, sz[1] - TH - 4));
@@ -369,8 +424,12 @@ export function createMap(
     const { x, y } = iso(s.tx + 1, s.ty + 1);
     const by = y + TH - 2;
     const sz = size(s.sprite);
-    if (sz && sprite(n, s.sprite, x - sz[0] / 2, y + TH - sz[1])) {
+    if (sz && put(s.sprite, x - sz[0] / 2, y + TH - sz[1])) {
       hits.push([x - 60, y + TH - sz[1], x + 60, y + TH, "s", s.id]);
+      if (SMOKY.has(s.sprite)) {
+        const tp = topPoint(s.sprite);
+        if (tp) chimneys.push({ x: Math.round(x - sz[0] / 2) + tp[0] + 1, y: Math.round(y + TH - sz[1]) + tp[1], k: hash(s.id * 7) });
+      }
       return;
     }
     diamond(x, y - TH + 2, TW - 2, TH - 1, "#2c313c");
@@ -462,7 +521,7 @@ export function createMap(
     const k = hash(tx * 53 + ty * 19);
     const tn = k > 0.55 ? "o_tower" : "o_glass";
     const tz = size(tn);
-    if (tz && sprite(n, tn, x - TW / 2, y + TH - tz[1])) return;
+    if (tz && put(tn, x - TW / 2, y + TH - tz[1])) return;
     const h = 50 + Math.floor(k * 70);
     const f = box(x, y + TH - 3, 24, 12, h, k > 0.5 ? "#3f5a78" : "#6a6560", k > 0.5 ? "#2f4560" : "#4a4744");
     windows(f.L, f.B, h, 8, tx * 7 + ty, 0.5);
@@ -473,7 +532,7 @@ export function createMap(
     const { x, y } = iso(tx, ty);
     const k = hash(tx * 11 + ty * 23);
     const dz = size("d_tree");
-    if (dz && sprite(n, "d_tree", x - TW / 2, y + TH - dz[1])) return;
+    if (dz && put("d_tree", x - TW / 2, y + TH - dz[1])) return;
     const ox = Math.round((k - 0.5) * 20);
     n.fillStyle = "#3a2c22";
     n.fillRect(x + ox, y + 12, 2, 6);
@@ -499,13 +558,23 @@ export function createMap(
     }
     const lay = L!;
     hits = [];
+    list = [];
+    chimneys = [];
     n.fillStyle = C.bg;
     n.fillRect(0, 0, nat.width, nat.height);
     // Ground pass.
     for (let ty = 0; ty < lay.H; ty++) for (let tx = 0; tx < lay.W; tx++) ground(tx, ty, lay.ground[ty * lay.W + tx]!);
 
+    curOverlay = overlay;
     // Overlay tints on parcel ground.
-    if (overlay !== "owner") {
+    if (overlay === "mine") {
+      for (const p of w.parcels) {
+        if (p.owner !== YOU && p.tenant?.op !== YOU) continue;
+        const t = parcelTile(w, p);
+        const { x, y } = iso(t.tx, t.ty);
+        diamond(x, y, TW / 2, TH / 2, p.owner === YOU ? "rgba(43,179,154,0.75)" : "rgba(43,179,154,0.35)");
+      }
+    } else if (overlay !== "owner") {
       for (const p of w.parcels) {
         const t = parcelTile(w, p);
         const { x, y } = iso(t.tx, t.ty);
@@ -521,29 +590,137 @@ export function createMap(
       }
     }
 
-    // Objects, back to front.
-    type Item = [number, number, () => void];
-    const items: Item[] = [];
+    // Objects, back to front. Depth keys are tile-centre sums (tx + ty + 1 for a
+    // 1x1 tile; a 2x2 site uses its front tile) so moving agents slot in between.
+    type Job = [number, number, () => void];
+    const items: Job[] = [];
     const site = new Set<number>();
     for (const s of w.sites ?? []) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) site.add((s.ty + dy) * lay.W + s.tx + dx);
     for (const p of w.parcels) {
       const t = parcelTile(w, p);
-      items.push([t.tx + t.ty, t.tx, () => parcelBuilding(w, p)]);
+      items.push([t.tx + t.ty + 1, t.tx, () => parcelBuilding(w, p)]);
     }
-    for (const s of w.sites ?? []) items.push([s.tx + s.ty + 2, s.tx + 1, () => siteBuilding(s)]);
+    for (const s of w.sites ?? []) items.push([s.tx + s.ty + 3, s.tx + 1, () => siteBuilding(s)]);
     for (let ty = 0; ty < lay.H; ty++) {
       for (let tx = 0; tx < lay.W; tx++) {
         const i = ty * lay.W + tx;
         if (lay.ground[i] !== "grass" || site.has(i)) continue;
         const k = hash(tx * 131 + ty * 7 + 1);
         const north = ty < lay.dy0 - 3 && tx >= lay.dx0 - 2 && tx <= lay.dx1 + 1;
-        if (north && k < 0.75) items.push([tx + ty, tx, () => tower(tx, ty)]);
-        else if (k < 0.18) items.push([tx + ty, tx, () => tree(tx, ty)]);
+        if (north && k < 0.75) items.push([tx + ty + 1, tx, () => tower(tx, ty)]);
+        else if (k < 0.18) items.push([tx + ty + 1, tx, () => tree(tx, ty)]);
       }
     }
     items.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    for (const it of items) it[2]();
+    for (const it of items) {
+      curDepth = it[0] + it[1] * 1e-4;
+      it[2]();
+    }
+    syncTraffic(w);
   }
+
+  // ------------------------------------------------------------ ambience
+
+  function syncTraffic(w: World): void {
+    if (!L) return;
+    const key = `${layoutKey}:${worldKey}`;
+    if (!traffic || trafficKey !== key) {
+      const shops = new Set<number>();
+      for (const p of w.parcels) {
+        if (p.use !== "retail") continue;
+        const t = parcelTile(w, p);
+        shops.add(t.ty * L.W + t.tx);
+      }
+      const lay = L;
+      traffic = new Traffic(lay, (tx, ty) => shops.has(ty * lay.W + tx));
+      trafficKey = key;
+      if (pendingTrips.length) traffic.setTrips(pendingTrips);
+    }
+    const dem = Math.max(0.7, Math.min(1.15, w.demand || 1));
+    const cars = Math.round(Math.min(60, traffic.roadTiles * 0.3) * dem);
+    const walkers = Math.round(Math.min(30, 12 + w.parcels.filter((p) => p.use === "retail" && p.tenant).length) * dem);
+    traffic.setDensity(cars, walkers);
+    // Reduced motion: let the parked cars settle into place once.
+    if (reduced) traffic.step(0);
+    startLoop();
+  }
+  let trafficKey = "";
+
+  /** Procedural stand-ins for vehicle and pedestrian sprites, cached. */
+  const fallback = new Map<string, { src: Source; ax: number; ay: number }>();
+  const VSIZE: Record<VehicleKind, [number, number, number]> = { car: [0.17, 0.09, 5], van: [0.2, 0.1, 8], truck: [0.28, 0.11, 9], bus: [0.36, 0.12, 10] };
+
+  function vehicleArt(kind: VehicleKind, dir: number, color: string): { src: Source; ax: number; ay: number } | null {
+    const name = `v_${kind}_${FACING[dir]}`;
+    const real = source(name, [["paint", color]]);
+    if (real) {
+      const a = anchor(name) ?? [real.w / 2, real.h - 3];
+      return { src: real, ax: a[0], ay: a[1] };
+    }
+    const key = `${kind}|${dir}|${color}`;
+    const hit = fallback.get(key);
+    if (hit) return hit;
+    const [Lh, Wh, h] = VSIZE[kind];
+    const alongX = dir < 2;
+    const a = alongX ? Lh : Wh; // half extent along tile x
+    const b = alongX ? Wh : Lh; // half extent along tile y
+    const P = (u: number, v: number, z = 0): [number, number] => [(u - v) * 32, (u + v) * 16 - z];
+    const cv = document.createElement("canvas");
+    cv.width = 40;
+    cv.height = 32;
+    const g = cv.getContext("2d")!;
+    g.translate(20, 24);
+    const poly = (pts: [number, number][], fill: string) => {
+      g.fillStyle = fill;
+      g.beginPath();
+      g.moveTo(pts[0]![0], pts[0]![1]);
+      for (const q of pts.slice(1)) g.lineTo(q[0], q[1]);
+      g.closePath();
+      g.fill();
+    };
+    poly([P(-a, b), P(a, b), P(a, b, h), P(-a, b, h)], shade(color, 1));
+    poly([P(a, -b), P(a, b), P(a, b, h), P(a, -b, h)], shade(color, 0.68));
+    poly([P(-a, -b, h), P(a, -b, h), P(a, b, h), P(-a, b, h)], shade(color, 1.18));
+    if (kind === "car") poly([P(-a * 0.5, -b * 0.8, h), P(a * 0.4, -b * 0.8, h), P(a * 0.4, b * 0.8, h), P(-a * 0.5, b * 0.8, h)], "#1c2230");
+    if (kind === "bus") {
+      g.fillStyle = C.lit;
+      for (let i = -2; i <= 2; i++) {
+        const [px, py] = P(alongX ? (i * a) / 3 : -a, alongX ? b : (i * b) / 3, h - 3);
+        g.fillRect(Math.round(px) - 1, Math.round(py), 2, 2);
+      }
+    }
+    const out = { src: { img: cv, sx: 0, sy: 0, w: cv.width, h: cv.height }, ax: 20, ay: 24 };
+    fallback.set(key, out);
+    return out;
+  }
+
+  function walkerArt(dir: number, frame: number, color: string): { src: Source; ax: number; ay: number } | null {
+    const name = `p_walk_${FACING[dir]}_${frame}`;
+    const real = source(name, [["shirt", color]]);
+    if (real) {
+      const a = anchor(name) ?? [real.w / 2, real.h - 1];
+      return { src: real, ax: a[0], ay: a[1] };
+    }
+    const key = `w|${frame}|${color}`;
+    const hit = fallback.get(key);
+    if (hit) return hit;
+    const cv = document.createElement("canvas");
+    cv.width = 5;
+    cv.height = 10;
+    const g = cv.getContext("2d")!;
+    g.fillStyle = "#1c2230";
+    g.fillRect(1, 7, 1, 3 - frame);
+    g.fillRect(3, 7, 1, 2 + frame);
+    g.fillStyle = color;
+    g.fillRect(1, 3, 3, 4);
+    g.fillStyle = "#d8b090";
+    g.fillRect(1, 0, 3, 3);
+    const out = { src: { img: cv, sx: 0, sy: 0, w: 5, h: 10 }, ax: 2, ay: 9 };
+    fallback.set(key, out);
+    return out;
+  }
+
+  const SMOKY = new Set(["s_brickyard", "s_glassworks", "s_steel", "s_concrete", "i_papermill", "i_bakery"]);
 
   // ------------------------------------------------------------ present
 
@@ -583,6 +760,7 @@ export function createMap(
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(nat, panX, panY, nat.width * zoom, nat.height * zoom);
     const S = (x: number, y: number) => [panX + x * zoom, panY + y * zoom] as const;
+    scene(performance.now() / 1000);
 
     // Selection.
     if (sel !== null && w.parcels[sel]) {
@@ -666,7 +844,146 @@ export function createMap(
     }
   }
 
+  /** Same key as a building on the agent's tile; ties go before buildings further right (larger tx). */
+  function agentDepth(x: number, y: number): number {
+    const tx = Math.floor(x);
+    return tx + Math.floor(y) + 1 + tx * 1e-4 + 5e-5;
+  }
+
+  /** Shimmer, then buildings and moving agents merged back to front, then smoke. */
+  function scene(now: number): void {
+    const vx0 = -panX / zoom;
+    const vy0 = -panY / zoom;
+    const vx1 = vx0 + cssW / zoom;
+    const vy1 = vy0 + cssH / zoom;
+    const blit = (s: Source, x: number, y: number) => {
+      if (x > vx1 || y > vy1 || x + s.w < vx0 || y + s.h < vy0) return;
+      ctx.drawImage(s.img, s.sx, s.sy, s.w, s.h, panX + x * zoom, panY + y * zoom, s.w * zoom, s.h * zoom);
+    };
+
+    // Water shimmer: a few slow-sliding glints.
+    if (L && !reduced) {
+      ctx.fillStyle = "rgba(150,195,235,0.28)";
+      for (let ty = 0; ty < L.H; ty++) {
+        for (let tx = L.W - 2; tx < L.W; tx++) {
+          const { x, y } = iso(tx, ty);
+          if (x + 32 < vx0 || x - 32 > vx1 || y + 32 < vy0 || y > vy1) continue;
+          const k = hash(tx * 37 + ty * 101);
+          const ph = (now * 0.12 + k) % 1;
+          const gx = x - 12 + ph * 20;
+          const gy = y + 10 + k * 10 - ph * 4;
+          const a = Math.sin(ph * Math.PI);
+          ctx.globalAlpha = a;
+          ctx.fillRect(panX + gx * zoom, panY + gy * zoom, 6 * zoom, Math.max(1, zoom * 0.8));
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Agents with their native position and depth.
+    type Ag = { d: number; art: { src: Source; ax: number; ay: number }; x: number; y: number };
+    const ags: Ag[] = [];
+    if (traffic) {
+      for (const v of traffic.vehicles) {
+        const art = vehicleArt(v.kind, v.dir, v.color);
+        if (!art) continue;
+        const p = iso(v.x, v.y);
+        ags.push({ d: agentDepth(v.x, v.y), art, x: p.x, y: p.y });
+      }
+      for (const wk of traffic.walkers) {
+        const art = walkerArt(wk.dir, wk.frame, wk.color);
+        if (!art) continue;
+        const p = iso(wk.x, wk.y);
+        ags.push({ d: agentDepth(wk.x, wk.y), art, x: p.x, y: p.y });
+      }
+      ags.sort((a, b) => a.d - b.d);
+    }
+    let j = 0;
+    for (const it of list) {
+      while (j < ags.length && ags[j]!.d < it.d) {
+        const a = ags[j++]!;
+        blit(a.art.src, a.x - a.art.ax, a.y - a.art.ay);
+      }
+      if (it.a !== undefined) {
+        ctx.globalAlpha = it.a;
+        blit(it.src, it.x, it.y);
+        ctx.globalAlpha = 1;
+      } else blit(it.src, it.x, it.y);
+    }
+    for (; j < ags.length; j++) {
+      const a = ags[j]!;
+      blit(a.art.src, a.x - a.art.ax, a.y - a.art.ay);
+    }
+
+    // Smoke: soft puffs rising from chimneys.
+    if (!reduced) {
+      for (const c of chimneys) {
+        if (c.x < vx0 - 30 || c.x > vx1 + 30 || c.y < vy0 - 60 || c.y > vy1 + 10) continue;
+        for (let i = 0; i < 3; i++) {
+          const ph = (now / 4 + c.k + i / 3) % 1;
+          const r = 1.5 + ph * 4.5;
+          ctx.fillStyle = `rgba(190,190,195,${0.32 * (1 - ph)})`;
+          ctx.beginPath();
+          ctx.arc(panX + (c.x + ph * 6 + Math.sin(ph * 6 + c.k * 9) * 1.5) * zoom, panY + (c.y - 3 - ph * 26) * zoom, r * zoom, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ animation loop
+
+  let anim = 0;
+  let lastStep = 0;
+  let lastDraw = 0;
+  let dirty = false;
+  let onScreen = true;
+
+  function animating(): boolean {
+    return !reduced && onScreen && !document.hidden && !!traffic;
+  }
+
+  function loop(t: number): void {
+    anim = 0;
+    if (!animating()) return;
+    anim = requestAnimationFrame(loop);
+    if (!dirty && t - lastDraw < 30) return;
+    const dt = lastStep ? Math.min(0.1, (t - lastStep) / 1000) : 0;
+    lastStep = t;
+    lastDraw = t;
+    dirty = false;
+    traffic!.step(dt);
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    present();
+  }
+
+  function startLoop(): void {
+    if (anim || !animating()) return;
+    lastStep = 0;
+    anim = requestAnimationFrame(loop);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    startLoop();
+    schedule();
+  });
+  if (typeof IntersectionObserver === "function") {
+    new IntersectionObserver((es) => {
+      onScreen = es.some((e) => e.isIntersecting);
+      if (onScreen) startLoop();
+    }).observe(canvas);
+  }
+
   function schedule(): void {
+    if (anim) {
+      // The loop is running: draw on its next tick, without waiting for the 30 fps gate.
+      dirty = true;
+      return;
+    }
     if (!raf) raf = requestAnimationFrame(present);
   }
 
@@ -800,6 +1117,11 @@ export function createMap(
       schedule();
     },
     resize,
+    trips(list) {
+      pendingTrips = list;
+      if (traffic) traffic.setTrips(list);
+      schedule();
+    },
     focusTile(tx, ty, z) {
       if (!L) return;
       touched = true;

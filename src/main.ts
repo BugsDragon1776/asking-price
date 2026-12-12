@@ -11,6 +11,10 @@ import {
   newSandbox,
   newStory,
   serialize,
+  BIZ,
+  GOODS,
+  depotTile,
+  quotes,
   type Background,
   type Good,
   parcelTile,
@@ -21,6 +25,8 @@ import {
 import { h, money } from "./ui/dom";
 import { createMap, type Overlay } from "./ui/iso";
 import { marketPanel } from "./ui/market";
+import { statSheet } from "./ui/stats";
+import { holdingsSheet } from "./ui/holdings";
 import { booksPanel, hallPanel, helpPanel, parcelPanel, rivalPanel, shownWorth, statusPill, type Ctx, type Tab } from "./ui/panels";
 
 declare const __APP_VERSION__: string;
@@ -197,10 +203,11 @@ function renderTop(): void {
     h(
       "div",
       { class: "row2" },
-      h("span", {}, "Cash ", h("b", {}, money(y.cash))),
-      h("span", {}, "Net ", h("b", { class: net < 0 ? "down" : "up" }, `${money(net, true)}/mo`)),
-      h("span", {}, "Worth ", h("b", {}, money(netWorth(w, YOU)))),
-      h("span", {}, "Heat ", h("b", { class: y.heat >= 50 ? "down" : "" }, `${Math.round(y.heat)}`)),
+      h("span", { class: "tap", "data-stat": "co:you:cash" }, "Cash ", h("b", {}, money(y.cash))),
+      h("span", { class: "tap", "data-stat": "co:you:net" }, "Net ", h("b", { class: net < 0 ? "down" : "up" }, `${money(net, true)}/mo`)),
+      h("span", { class: "tap", "data-stat": "co:you:worth" }, "Worth ", h("b", {}, money(netWorth(w, YOU)))),
+      h("span", { class: "tap", "data-stat": "co:you:heat" }, "Heat ", h("b", { class: y.heat >= 50 ? "down" : "" }, `${Math.round(y.heat)}`)),
+      h("button", { class: "own-chip", onclick: openHoldings, "aria-label": "What you own" }, "★ ", h("b", {}, `${w.parcels.filter((p) => p.owner === YOU).length}`), " owned"),
       w.mode === "sandbox" ? h("span", {}, "Rank ", h("b", {}, `#${rankList.indexOf(YOU) + 1}/${rankList.length}`)) : null,
       w.decisions.length ? h("button", { class: "pill st-distressed", onclick: () => decisionModal(w.decisions[0]!.id) }, `⚠ ${w.decisions.length}`) : null,
       tc
@@ -225,6 +232,7 @@ function renderTop(): void {
 function renderOverlays(): void {
   const opts: [Overlay, string][] = [
     ["owner", "Owner"],
+    ["mine", "★ Mine"],
     ["comps", "Comps"],
     ["squeeze", "Squeeze"],
   ];
@@ -323,6 +331,35 @@ function renderAll(): void {
   const active = document.activeElement;
   if (!(active instanceof HTMLInputElement && sheet.contains(active))) renderSheet();
   map.draw(w, selected, overlay, tab === "market" ? good : null);
+  syncTrips();
+}
+
+/** Delivery vans and trucks on the map for your standing orders and factories. */
+let tripsKey = "";
+function syncTrips(): void {
+  const key = `${w.seed}:${w.month}:${w.orders.length}:${w.parcels.filter((p) => p.works && p.tenant?.op === YOU).length}`;
+  if (key === tripsKey) return;
+  tripsKey = key;
+  const you = w.companies[YOU]!;
+  const depot = depotTile(w, you);
+  const list: { from: { tx: number; ty: number }; to: { tx: number; ty: number }; kind: "van" | "truck"; color: string }[] = [];
+  const siteTile = (id: number) => ({ tx: w.sites[id]!.tx + 1, ty: w.sites[id]!.ty + 1 });
+  for (const o of w.orders) if (o.by === YOU && o.active && w.sites[o.site]) list.push({ from: siteTile(o.site), to: depot, kind: GOODS[o.good as Good].weight >= 3 ? "truck" : "van", color: "#2bb39a" });
+  for (const p of w.parcels) {
+    const x = p.works;
+    if (!x || p.tenant?.op !== YOU || x.strikeUntil > w.month) continue;
+    const def = BIZ[x.kind];
+    const at = parcelTile(w, p);
+    for (const g of Object.keys(def.recipe) as Good[]) {
+      const q = quotes(w, you, g).sort((a, b) => a.delivered - b.delivered)[0];
+      if (q) list.push({ from: siteTile(q.site.id), to: at, kind: GOODS[g].weight >= 3 ? "truck" : "van", color: "#2bb39a" });
+    }
+    if (def.out && x.autoSell) {
+      const q = quotes(w, you, def.out).sort((a, b) => b.netBid - a.netBid)[0];
+      if (q) list.push({ from: at, to: siteTile(q.site.id), kind: "van", color: "#2bb39a" });
+    }
+  }
+  map.trips(list.slice(0, 16));
 }
 
 // ---------------------------------------------------------------- modals
@@ -333,6 +370,32 @@ function openModal(content: HTMLElement, cls = ""): void {
   modal = h("div", { class: `modal-bg ${cls}` }, h("div", { class: "modal" }, content));
   document.body.append(modal);
   renderAll();
+}
+
+/** Tap anything marked data-stat for its graph sheet. */
+document.addEventListener(
+  "click",
+  (e) => {
+    const el = (e.target as Element | null)?.closest?.("[data-stat]");
+    if (!el) return;
+    const key = el.getAttribute("data-stat")!;
+    const sh = statSheet(w, key, closeModal);
+    if (!sh) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openModal(sh, "stat-modal");
+  },
+  true,
+);
+
+function openHoldings(): void {
+  openModal(
+    holdingsSheet(w, closeModal, (id) => {
+      closeModal();
+      ctx().select(id);
+    }),
+    "stat-modal",
+  );
 }
 
 function closeModal(): void {
@@ -672,4 +735,24 @@ if (import.meta.env.DEV) {
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+// Debug hook: ?debug exposes the world for testing in the browser console.
+if (new URLSearchParams(location.search).has("debug")) {
+  (window as unknown as Record<string, unknown>).game = {
+    get w() {
+      return w;
+    },
+    render: renderAll,
+    select: selectParcel,
+    focus: (id: number) => {
+      const t = parcelTile(w, w.parcels[id]!);
+      map.focusTile(t.tx, t.ty, 2);
+    },
+    step: (n = 1) => {
+      for (let i = 0; i < n; i++) closeMonth(w);
+      drainEvents();
+      renderAll();
+    },
+  };
 }

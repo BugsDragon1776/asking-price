@@ -1,8 +1,10 @@
 import type { RngState } from "./rng";
 import type { Good, Inventory, Site } from "./market";
 
-export type Use = "housing" | "retail" | "office";
-export const USES: readonly Use[] = ["housing", "retail", "office"];
+export type Use = "housing" | "retail" | "office" | "industry";
+export const USES: readonly Use[] = ["housing", "retail", "office", "industry"];
+/** Zoning: what a parcel may be used for. Commercial covers shops and offices. */
+export type Zone = "res" | "com" | "ind";
 
 /** "you" is the player; every other company id is an AI rival. */
 export type CompanyId = string;
@@ -74,6 +76,9 @@ export interface Parcel {
   name?: string;
   prime?: boolean;
   use: Use;
+  zone: Zone;
+  /** Floor area. Factories need room. */
+  sqft: number;
   land: number;
   desir: Record<Use, number>;
   comp: number;
@@ -90,6 +95,63 @@ export interface Parcel {
   frozenUntil: number;
   mods: Mod[];
   causes: Cause[];
+  /** On guard after a dirty trick: no more tricks on it before this month. */
+  guardUntil?: number;
+  /** A business run with staff: your factories and shops. */
+  works?: Works;
+  /** Under conversion until this month. */
+  build?: { until: number; to: string; cost: number };
+  /** Value of the fit-out (machinery, shopfront), added to land value. */
+  fitout?: number;
+  /** Monthly history: value and business revenue (last 36 months). */
+  hist?: { v: number[]; rev: number[]; rent: number[] };
+}
+
+/** Businesses you can run: factories on industrial land, shops on commercial. */
+export type BizKind = "papermill" | "garment" | "bakery" | "furniture" | "cafe" | "bakeshop" | "boutique" | "grocer" | "diner" | "furnishop";
+
+export interface WorksMonth {
+  month: number;
+  made: number;
+  sales: number;
+  supplies: number;
+  wages: number;
+  profit: number;
+  morale: number;
+  staff: number;
+  strike: boolean;
+}
+
+export interface Works {
+  kind: BizKind;
+  staff: number;
+  /** Pay against the going rate (1 = market wage). */
+  pay: number;
+  morale: number;
+  /** 0 content, 1 grumbling, 2 union meeting, 3 strike vote. */
+  unrest: 0 | 1 | 2 | 3;
+  strikeUntil: number;
+  /** Buy missing inputs from the cheapest delivered house automatically. */
+  autoBuy: boolean;
+  /** Sell output to the best net bid automatically (else keep it in stock). */
+  autoSell: boolean;
+  /** Shops: use your own stock of supplies first (at what you paid). */
+  ownStock: boolean;
+  hist: WorksMonth[];
+}
+
+/** A standing delivery: every month, buy at one house and bring it to your depot, or haul stock to a house and sell. */
+export interface Order {
+  id: number;
+  by: CompanyId;
+  good: string;
+  qty: number;
+  kind: "buy" | "sell";
+  site: number;
+  /** Price limit per unit: don't buy above / sell below. 0 = none. */
+  limit: number;
+  active: boolean;
+  last: string;
 }
 
 export interface MonthLedger {
@@ -104,8 +166,14 @@ export interface MonthLedger {
   estate: number;
   services: number;
   other: number;
+  /** Supplies bought for your businesses, and hauling. */
+  supplies: number;
   net: number;
   cash: number;
+  worth?: number;
+  heat?: number;
+  approval?: number;
+  debt?: number;
 }
 
 export type SchemeId = "smear" | "mould" | "lawsuit" | "rumour" | "inspector" | "poach" | "intel" | "sweetener";
@@ -149,8 +217,12 @@ export interface Company {
   intel: Record<CompanyId, number>;
   background?: Background;
   inventory: Inventory;
+  /** Months each scheme was used (last 12 months), for escalating prices. */
+  schemeLog?: Partial<Record<SchemeId, number[]>>;
   /** Parcel where bought goods are delivered. */
   depot: number | null;
+  /** This month's business figures from the works tick (sales, wages, supplies). */
+  works?: { sales: number; wages: number; supplies: number };
 }
 
 export interface Offer {
@@ -269,4 +341,16 @@ export interface World {
   /** Average price vs normal, per good (1 = normal). */
   priceIndex: Partial<Record<Good, number>>;
   marketBase: Partial<Record<Good, number>>;
+  /** City-wide monthly history (last 36 months). */
+  hist?: CityHist;
+  orders: Order[];
+  /** Labour unrest per trade (0-100): strikes spread. */
+  unrest: Partial<Record<string, number>>;
+}
+
+export interface CityHist {
+  demand: number[];
+  prices: number[];
+  rate: number[];
+  idx: Partial<Record<Good, number[]>>;
 }

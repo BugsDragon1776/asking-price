@@ -5,19 +5,19 @@ export const BILLS: Record<BillId, BillDef> = {
     id: "noise",
     title: "Brasswick Quiet Nights Ordinance",
     blurb: "Shops and bars close at 9 p.m. Residents sleep; Lark Street's tills go quiet.",
-    effect: { housing: 14, retail: -16, office: 2 },
+    effect: { housing: 14, retail: -16, office: 2, industry: -6 },
   },
   plaza: {
     id: "plaza",
     title: "Lark Street Pedestrian Plaza",
     blurb: "Close Lark Street to cars. Foot traffic up, deliveries and commuters furious.",
-    effect: { housing: -4, retail: 14, office: -6 },
+    effect: { housing: -4, retail: 14, office: -6, industry: 0 },
   },
   towers: {
     id: "towers",
     title: "Brasswick North Office Upzoning",
     blurb: "Let the towers creep south from Ledger Square. Neighbours lose their light.",
-    effect: { housing: -8, retail: 2, office: 15 },
+    effect: { housing: -8, retail: 2, office: 15, industry: -2 },
   },
 };
 

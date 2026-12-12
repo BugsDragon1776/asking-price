@@ -3,8 +3,11 @@
 
 import {
   GOODS,
-  GOOD_ORDER,
+  GOOD_GROUPS,
   YOU,
+  addOrder,
+  removeOrder,
+  toggleOrder,
   buyGoods,
   haul,
   inputsOf,
@@ -25,13 +28,17 @@ const USED_BY: Record<Good, string> = {
   produce: "grocers, delis, diners and bars",
   flour: "bakeries and tea rooms",
   coffee: "cafés and tea rooms",
-  linen: "hatters, boutiques, vintage and clothes shops",
+  linen: "garment works and furniture makers",
   fuel: "bakeries, laundromats, and every flat in winter",
-  timber: "builders (construction is coming)",
-  bricks: "builders (construction is coming)",
-  glass: "builders (construction is coming)",
-  steel: "builders (construction is coming)",
-  concrete: "builders (construction is coming)",
+  timber: "conversions, paper mills and furniture works",
+  bricks: "conversions and fit-outs",
+  glass: "conversions and shopfronts",
+  steel: "conversions, factory kit and furniture",
+  concrete: "conversions and factory floors",
+  bread: "cafés, grocers and diners",
+  clothing: "boutiques, hatters and outfitters",
+  paper: "every office in town",
+  furniture: "offices, flats and showrooms",
 };
 
 function avgHist(w: World, g: Good): number[] {
@@ -54,10 +61,24 @@ function spark(vals: number[], cls = ""): HTMLElement | null {
   return h("div", { class: `mspark ${cls}`, html: `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${pts}"/></svg>` });
 }
 
+/** Green when a price is above normal, red when below. */
+function tone(ratio: number): string {
+  return ratio > 1.04 ? "hi" : ratio < 0.96 ? "lo" : "";
+}
+
 function idxCell(idx: number): HTMLElement {
   const d = Math.round((idx - 1) * 100);
-  const cls = d > 4 ? "down" : d < -4 ? "up" : "dim";
-  return h("span", { class: cls }, d === 0 ? "—" : `${d > 0 ? "▲" : "▼"}${Math.abs(d)}%`);
+  return h("span", { class: `px ${tone(idx)}` }, d === 0 ? "—" : `${d > 0 ? "▲" : "▼"}${Math.abs(d)}%`);
+}
+
+/** Last month's move, as a small arrow. */
+function trend(vals: number[] | undefined): HTMLElement | null {
+  if (!vals || vals.length < 2) return null;
+  const a = vals[vals.length - 2]!;
+  const b = vals[vals.length - 1]!;
+  const d = (b - a) / (a || 1);
+  if (Math.abs(d) < 0.01) return null;
+  return h("i", { class: `tr ${d > 0 ? "hi" : "lo"}` }, d > 0 ? " ↑" : " ↓");
 }
 
 export function marketPanel(ctx: Ctx): HTMLElement {
@@ -86,7 +107,8 @@ export function marketPanel(ctx: Ctx): HTMLElement {
     "div",
     { class: "panel" },
     h("h3", {}, "Market"),
-    h("p", { class: "dim small" }, "Best prices delivered to your depot, hauling included. Tap a row for every supply house."),
+    h("p", { class: "dim small" }, "Best prices delivered to your depot, hauling included. Tap a row for every supply house; tap the % for its price history."),
+    h("div", { class: "legend small" }, h("span", { class: "px hi" }, "■ above normal"), h("span", { class: "px lo" }, "■ below normal"), h("span", { class: "dim" }, "Buy low, sell high.")),
     h(
       "div",
       { class: "depotrow" },
@@ -102,24 +124,56 @@ export function marketPanel(ctx: Ctx): HTMLElement {
       h(
         "tbody",
         {},
-        ...GOOD_ORDER.map((g) => {
+        ...GOOD_GROUPS.flatMap(([title, list]) => [h("tr", { class: "mgroup" }, h("th", { colspan: 5 }, title)), ...list.map((g) => {
           const qs = quotes(w, you, g);
-          const buy = Math.min(...qs.map((q) => q.delivered));
-          const sell = Math.max(...qs.map((q) => q.netBid));
+          const bq = qs.reduce((x, y) => (y.delivered < x.delivered ? y : x));
+          const sq = qs.reduce((x, y) => (y.netBid > x.netBid ? y : x));
+          const buy = bq.delivered;
+          const sell = sq.netBid;
+          // Colour by each house's price against its own normal, not hauling.
+          const level = (q: (typeof qs)[number]) => q.ask / q.site.goods[g]!.base / GOODS[g].base / w.priceLevel / 1.06;
           const have = you.inventory[g]?.qty ?? 0;
           return h(
             "tr",
             { onclick: () => ctx.openGood(g) },
             h("td", {}, h("b", {}, GOODS[g].name), h("span", { class: "dim small" }, ` /${GOODS[g].unit}`)),
-            h("td", {}, money(buy)),
-            h("td", {}, money(sell)),
-            h("td", {}, idxCell(w.priceIndex[g] ?? 1)),
-            h("td", {}, have ? `${have}` : h("span", { class: "dim" }, "·")),
+            h("td", {}, h("span", { class: `px ${tone(level(bq))}` }, money(buy))),
+            h("td", {}, h("span", { class: `px ${tone(level(sq))}` }, money(sell))),
+            h("td", { "data-stat": `g:${g}`, class: "tap" }, idxCell(w.priceIndex[g] ?? 1), trend(w.hist?.idx[g])),
+            h("td", {}, have ? `${Math.floor(have)}` : h("span", { class: "dim" }, "·")),
           );
-        }),
+        })]),
       ),
     ),
-    h("p", { class: "dim small" }, "Buy a house out and its price climbs; it can tell you're desperate. Shops that use a material feel its price: corner the linen and every hatter in town suffers."),
+    h("p", { class: "dim small" }, "Buy a house out and its price climbs; it can tell you're desperate. Made goods follow their inputs: corner the linen and clothing gets dear, and every boutique in town suffers."),
+    deliveries(ctx),
+  );
+}
+
+/** Standing deliveries: every month, buy here or sell there. */
+function deliveries(ctx: Ctx): HTMLElement {
+  const { w } = ctx;
+  const mine = w.orders.filter((o) => o.by === YOU);
+  return h(
+    "div",
+    { class: "orders-box" },
+    h("div", { class: "label" }, `Standing deliveries (${mine.length})`),
+    mine.length
+      ? h(
+          "ul",
+          { class: "plist orders" },
+          ...mine.map((o) => {
+            const s = w.sites[o.site]!;
+            const g = o.good as Good;
+            return h(
+              "li",
+              {},
+              h("div", {}, h("b", {}, `${o.kind === "buy" ? "Buy" : "Sell"} ${o.qty} ${GOODS[g].name.toLowerCase()} ${o.kind === "buy" ? "from" : "to"} ${s.name}`), h("span", {}, `${o.active ? "" : "Paused · "}${o.last}`)),
+              h("div", { class: "row" }, h("button", { class: "btn small", onclick: () => ctx.act(toggleOrder(w, o.id)) }, o.active ? "Pause" : "Resume"), h("button", { class: "btn small ghost", onclick: () => ctx.act(removeOrder(w, o.id)) }, "✕")),
+            );
+          }),
+        )
+      : h("p", { class: "dim small" }, "None yet. Open a good and tap “Every month” on a house to set up a regular run. The trucks show on the map."),
   );
 }
 
@@ -147,7 +201,7 @@ function goodDetail(ctx: Ctx, g: Good): HTMLElement {
       "div",
       { class: "card-head" },
       h("div", {}, h("h3", {}, def.name), h("div", { class: "dim" }, `per ${def.unit} · used by ${USED_BY[g]}`)),
-      h("div", { class: "ask" }, "vs normal", h("b", {}, idxCell(w.priceIndex[g] ?? 1))),
+      h("div", { class: "ask tap", "data-stat": `g:${g}` }, "vs normal", h("b", {}, idxCell(w.priceIndex[g] ?? 1))),
     ),
     spark(avgHist(w, g), "wide"),
     h(
@@ -196,7 +250,7 @@ function goodDetail(ctx: Ctx, g: Good): HTMLElement {
           h(
             "div",
             { class: "house-nums" },
-            h("span", {}, h("i", { class: "dim" }, "Price "), money(q.ask)),
+            h("span", { class: "tap", "data-stat": `s:${s.id}:${g}` }, h("i", { class: "dim" }, "Price "), h("b", { class: `px ${tone(q.ask / (def.base * w.priceLevel * s.goods[g]!.base * 1.06))}` }, money(q.ask))),
             h("span", {}, h("i", { class: "dim" }, "Delivered "), h("b", {}, money(q.delivered))),
             h("span", {}, h("i", { class: "dim" }, "They pay you "), h("b", {}, money(q.netBid))),
           ),
@@ -208,9 +262,15 @@ function goodDetail(ctx: Ctx, g: Good): HTMLElement {
             h("button", { class: "btn small primary", disabled: buyQ <= 0 || you.cash < buyCost, onclick: () => ctx.act(buyGoods(w, YOU, s.id, g, buyQ)) }, buyQ > 0 ? `Buy ${buyQ} · ${money(buyCost)}` : "Can't buy"),
             sellQ > 0 ? h("button", { class: "btn small", disabled: sellNet <= 0, onclick: () => ctx.act(sellGoods(w, YOU, s.id, g, sellQ)) }, `Sell ${sellQ} · ${money(sellNet)}`) : null,
           ),
+          h(
+            "div",
+            { class: "row" },
+            h("button", { class: "btn small ghost", onclick: () => ctx.act(addOrder(w, { good: g, qty, kind: "buy", site: s.id, limit: Math.round(q.delivered * 1.25) })) }, `↻ Buy ${qty} every month`),
+            h("button", { class: "btn small ghost", onclick: () => ctx.act(addOrder(w, { good: g, qty, kind: "sell", site: s.id, limit: Math.max(1, Math.round(q.netBid * 0.8)) })) }, `↻ Sell ${qty} every month`),
+          ),
         );
       }),
     ),
-    h("p", { class: "dim small" }, "Green edge: cheapest delivered. Gold edge: best place to sell. Hauling costs more for heavy goods and longer trips; change your depot on the Market list."),
+    h("p", { class: "dim small" }, "Green edge: cheapest delivered. Gold edge: best place to sell. Hauling costs more for heavy goods and longer trips; change your depot on the Market list. Monthly runs skip a month if the price goes 25% against you."),
   );
 }

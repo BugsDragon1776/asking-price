@@ -8,6 +8,8 @@ import { emit, say } from "./news";
 import { chance, pick, range } from "./rng";
 import { heatTick } from "./schemes";
 import { marketTick } from "./market";
+import { recordHistory } from "./history";
+import { buildTick, ordersTick, worksTick } from "./industry";
 import { personName, rollTrait, tenantTick } from "./tenants";
 import { LOCALS, YOU, type Company, type Parcel, type Status, type World } from "./types";
 import { dateLabel } from "./world";
@@ -18,6 +20,7 @@ const NPC_NEW: Record<Parcel["use"], string[]> = {
   housing: [],
   retail: ["Oat-milk café", "Concept store", "Phone repair", "Natural wine bar", "Dog groomer", "Ramen bar"],
   office: ["Crypto 'studio'", "Architects", "Recruitment agency", "Podcast network"],
+  industry: ["Van hire", "Cold store", "Joinery", "Sign makers", "Microbrewery", "Scrap dealer"],
 };
 
 export function closeMonth(w: World): void {
@@ -39,6 +42,9 @@ export function closeMonth(w: World): void {
   if (w.month % 3 === 0) for (const p of w.parcels) p.assessed += 0.5 * (value(w, p) - p.assessed);
 
   marketTick(w);
+  buildTick(w);
+  worksTick(w);
+  ordersTick(w);
   leases(w);
   vacancies(w);
   tenantTick(w);
@@ -53,6 +59,7 @@ export function closeMonth(w: World): void {
   market(w);
   heatTick(w);
   council(w);
+  recordHistory(w);
   checkOutcome(w);
   if (w.month % 3 === 0 && !w.outcome) emit(w, "report", `Quarter closed: ${dateLabel(w.month - 1)}`, true);
 }

@@ -189,9 +189,14 @@ def _mixc(c, k, t):
     return tuple(round(c[i] + (k[i] - c[i]) * t) for i in range(3)) + (255,)
 
 
+# Runtime swap ramps for vehicles and pedestrians (dark -> light). These exact hex
+# values appear nowhere else on the sheet.
+PAINT = ["#1c2233", "#34405b", "#4b5d82", "#6a80a8", "#97acd0"]
+SHIRT = ["#2a1a2c", "#5b2d55", "#80407a", "#a35c9c", "#c98bc2"]
+
 # Outline pass: silhouette pixels darken to their ramp's outline (swap ramps stay
 # swap-safe) or to a darker hue of themselves, never to pure black.
-_RAMPS = [ROOF, CRIMSON, FLAG]
+_RAMPS = [ROOF, CRIMSON, FLAG, PAINT, SHIRT]
 
 
 def selout(s: Spr, strength: float = 0.5, skip_bottom: bool = False) -> None:

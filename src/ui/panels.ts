@@ -29,7 +29,6 @@ import {
   marketRent,
   monthAccounts,
   netWorth,
-  portfolioValue,
   proposeBill,
   rentBurden,
   repay,
@@ -39,6 +38,7 @@ import {
   setServices,
   setStandingOffer,
   squeezeMeter,
+  tenantRevenue,
   value,
   type BillId,
   type Company,
@@ -50,6 +50,8 @@ import {
   type World,
 } from "../sim";
 import { exact, h, money, pct } from "./dom";
+import { businessSection, convertSection } from "./business";
+import { ZONE_LABEL } from "../sim";
 
 export type Tab = "parcel" | "rival" | "market" | "hall" | "books" | "help";
 
@@ -68,7 +70,7 @@ export interface Ctx {
   rerender: () => void;
 }
 
-const USE_LABEL: Record<Parcel["use"], string> = { housing: "Housing", retail: "Retail", office: "Offices" };
+export const USE_LABEL: Record<Parcel["use"], string> = { housing: "Housing", retail: "Retail", office: "Offices", industry: "Industrial" };
 
 export function statusPill(s: Status): HTMLElement {
   return h("span", { class: `pill st-${s}` }, s.toUpperCase());
@@ -78,8 +80,9 @@ function dot(c: Company): HTMLElement {
   return h("i", { class: "cdot", style: `background:${c.color}` });
 }
 
-function row(lbl: string, val: Node | string, cls = ""): HTMLElement {
-  return h("div", { class: `kv ${cls}` }, h("span", {}, lbl), h("b", {}, val));
+/** A label/value line. With a stat key, tapping it opens the graph sheet. */
+function row(lbl: string, val: Node | string, cls = "", key?: string): HTMLElement {
+  return h("div", key ? { class: `kv tap ${cls}`, "data-stat": key } : { class: `kv ${cls}` }, h("span", {}, lbl), h("b", {}, val, key ? h("i", { class: "chev" }, " ›") : null));
 }
 
 function slider(ctx: Ctx, key: string, min: number, max: number, def: number, onLabel: (v: number) => string): [HTMLElement, () => number] {
@@ -194,6 +197,9 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
         {},
         h("h3", {}, p.name ?? `Parcel ${p.code}`),
         h("div", { class: "dim" }, owner ? dot(owner) : null, `${p.code} · ${USE_LABEL[p.use]} · ${owner ? owner.name : "Local owner"}`),
+        p.owner === YOU || p.tenant?.op === YOU
+          ? h("div", { class: "mine-badges" }, p.owner === YOU ? h("span", { class: "mine-badge" }, "★ YOU OWN THIS") : null, p.tenant?.op === YOU ? h("span", { class: "mine-badge run" }, "YOU RUN THIS BUSINESS") : null)
+          : null,
       ),
       p.ask !== null ? h("div", { class: "ask" }, "Asking", h("b", {}, money(p.ask))) : null,
     ),
@@ -207,16 +213,20 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
     h(
       "div",
       { class: "grid2" },
-      row("Value", money(v)),
-      row("Comp premium", pct(p.comp), p.comp > 0.005 ? "up" : p.comp < -0.005 ? "down" : ""),
-      row("Rent", t ? `${money(p.rent)}/mo` : "Vacant"),
+      row("Value", money(v), "", `p:${p.id}:v`),
+      row("Comp premium", pct(p.comp), p.comp > 0.005 ? "up" : p.comp < -0.005 ? "down" : "", `p:${p.id}:v`),
+      row("Rent", t ? `${money(p.rent)}/mo` : "Vacant", "", `p:${p.id}:rent`),
       row("Market rent", `${money(marketRent(w, p))}/mo`),
       row("Tenant", tenantText),
+      t ? row("Their sales", `${money(tenantRevenue(w, p))}/mo`, "", `p:${p.id}:rev`) : null,
       row("Rent burden", t ? `${Math.round(burden * 100)}% of sales` : "—", t && burden > B.afford[p.use] * 0.85 ? "down" : ""),
       row("Assessed (tax)", money(p.assessed)),
       row("Desirability", `${Math.round(p.desir[p.use])}/100`),
+      row("Zoning", ZONE_LABEL[p.zone]),
+      row("Floor area", `${p.sqft.toLocaleString()} sq ft`),
     ),
   );
+  els.push(businessSection(ctx, p));
   if (t?.trait && !op && (p.owner === YOU || hasIntel(w, YOU, p.owner))) {
     els.push(h("p", { class: "dim small" }, `Tenant: ${TRAIT_LABEL[t.trait]}.${t.freeUntil && t.freeUntil > w.month ? ` Rent-free until ${dateLabel(t.freeUntil)}.` : ""}${t.halfUntil && t.halfUntil > w.month ? ` Half rent until ${dateLabel(t.halfUntil)}.` : ""}`));
   }
@@ -305,6 +315,7 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
         h("p", { class: "dim" }, "Cheap listings sell fast, and rivals hunt for bargains."),
       ),
     );
+    els.push(convertSection(ctx, p));
     const circling = w.offers.filter((o) => o.parcel === p.id);
     if (circling.length) els.push(h("p", { class: "note bad" }, `Circling: ${circling.map((o) => label(w, o.by)).join(", ")}. If you're distressed, they get it.`));
     if (op && op.id !== YOU) els.push(parcelSchemes(ctx, p));
@@ -392,13 +403,13 @@ function dossier(ctx: Ctx, a: Company): HTMLElement {
     h(
       "div",
       { class: "grid2" },
-      row(intel ? "Cash" : "Cash (rumoured)", est(w, a, Math.max(0, a.cash), 1)),
-      row(intel ? "Monthly net" : "Net (rumoured)", est(w, a, net, 2, true), net < 0 ? "down" : "up"),
+      row(intel ? "Cash" : "Cash (rumoured)", est(w, a, Math.max(0, a.cash), 1), "", `co:${a.id}:cash`),
+      row(intel ? "Monthly net" : "Net (rumoured)", est(w, a, net, 2, true), net < 0 ? "down" : "up", `co:${a.id}:net`),
       row("Business sales", intel ? `${money(acc.revenue)}/mo` : `~${money(acc.revenue * fuzz(w, a.id, 3))}/mo`),
       row("Rent they pay", `${money(acc.rentOut)}/mo`),
-      row("Debt", est(w, a, a.debt, 4)),
+      row("Debt", est(w, a, a.debt, 4), "", `co:${a.id}:debt`),
       row("Runway", intel ? (isFinite(r) ? `${Math.round(r)} mo` : "∞") : "?"),
-      row("Approval", `${Math.round(a.approval)}%`, a.approval < 40 ? "down" : ""),
+      row("Approval", `${Math.round(a.approval)}%`, a.approval < 40 ? "down" : "", `co:${a.id}:approval`),
       row("Heat", intel ? `${Math.round(a.heat)}` : a.heat > 40 ? "Under scrutiny" : "?"),
     ),
     sparkline(intel ? a.ledger.map((l) => l.net - l.other) : []),
@@ -551,7 +562,7 @@ export function booksPanel(ctx: Ctx): HTMLElement {
   const acc = monthAccounts(w, y);
   const lim = creditLimit(w, YOU);
   const mine = w.parcels.filter((p) => p.owner === YOU);
-  const line = (k: string, v: number) => (Math.abs(v) >= 1 ? row(k, money(v, true), v < 0 ? "down" : "up") : null);
+  const line = (k: string, v: number, f: string) => (Math.abs(v) >= 1 ? row(k, money(v, true), v < 0 ? "down" : "up", `co:you:${f}`) : null);
   const heatCls = y.heat >= 50 ? "down" : "";
   return h(
     "div",
@@ -568,12 +579,13 @@ export function booksPanel(ctx: Ctx): HTMLElement {
     h(
       "div",
       { class: "grid2" },
-      row("Cash", exact(y.cash)),
-      row("Land value", money(portfolioValue(w, YOU))),
-      row("Debt", money(y.debt)),
+      row("Cash", exact(y.cash), "", "co:you:cash"),
+      row("Net worth", money(netWorth(w, YOU)), "", "co:you:worth"),
+      row("Debt", money(y.debt), "", "co:you:debt"),
       row("Credit grade", `${creditGrade(w, YOU)} · ${(interestRate(w, YOU) * 100).toFixed(1)}%`, y.rateBumpUntil > w.month ? "down" : ""),
       row("Can borrow", money(lim)),
-      row("Approval", `${Math.round(y.approval)}%`, y.approval < 40 ? "down" : ""),
+      row("Approval", `${Math.round(y.approval)}%`, y.approval < 40 ? "down" : "", "co:you:approval"),
+      row("Town demand", w.demand.toFixed(2), w.demand < 0.95 ? "down" : "", "city:demand"),
     ),
     h(
       "div",
@@ -588,7 +600,7 @@ export function booksPanel(ctx: Ctx): HTMLElement {
     h(
       "div",
       { class: "grid2" },
-      row("Heat", `${Math.round(y.heat)}/100`, heatCls),
+      row("Heat", `${Math.round(y.heat)}/100`, heatCls, "co:you:heat"),
       row("Loose ends", `${y.evidence.length} piece${y.evidence.length === 1 ? "" : "s"} of evidence`, y.evidence.length ? "down" : ""),
     ),
     h("p", { class: "dim small" }, y.heat >= 50 ? "Auditors are looking at you: 25% chance of an audit each month. Fines grow with every piece of evidence they find; at Heat 65+ they freeze land." : "Below 50 Heat nobody audits you. Heat cools a little every month."),
@@ -603,15 +615,15 @@ export function booksPanel(ctx: Ctx): HTMLElement {
     h(
       "div",
       { class: "grid2" },
-      line("Rent in", acc.rentIn),
-      line("Business sales", acc.revenue),
-      line("Rent out", -acc.rentOut),
-      line("Wages", -acc.wages),
-      line("Property tax", -acc.tax),
-      line("Upkeep", -acc.upkeep),
-      line("Interest", -acc.interest),
-      line("Lawyers & PR", -acc.services),
-      row("Net", money(acc.net - acc.other, true), acc.net - acc.other < 0 ? "down" : "up"),
+      line("Rent in", acc.rentIn, "rentIn"),
+      line("Business sales", acc.revenue, "revenue"),
+      line("Rent out", -acc.rentOut, "rentOut"),
+      line("Wages", -acc.wages, "wages"),
+      line("Property tax", -acc.tax, "tax"),
+      line("Upkeep", -acc.upkeep, "upkeep"),
+      line("Interest", -acc.interest, "interest"),
+      line("Lawyers & PR", -acc.services, "services"),
+      row("Net", money(acc.net - acc.other, true), acc.net - acc.other < 0 ? "down" : "up", "co:you:net"),
     ),
     h("div", { class: "label" }, `Your parcels (${mine.length})`),
     h(

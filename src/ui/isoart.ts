@@ -1,9 +1,20 @@
 // Isometric sprite sheet: loading, lookup and owner-colour palette swaps.
+//
+// The atlas module is read defensively: newer exports (ISO_ANCHOR, extra swap
+// ramps such as "paint" and "shirt") may not exist yet, and every lookup
+// returns null when a sprite is missing so callers can fall back.
 
 import sheetUrl from "../assets/iso.png";
-import { ISO_ATLAS, ISO_SWAPS } from "../assets/iso";
+import * as ART from "../assets/iso";
 
-export type SwapKind = keyof typeof ISO_SWAPS;
+type Rect = readonly [number, number, number, number];
+const A = ART as unknown as Record<string, unknown>;
+const ATLAS = (A.ISO_ATLAS ?? {}) as Record<string, Rect>;
+const SWAPS = (A.ISO_SWAPS ?? {}) as Record<string, readonly string[]>;
+const ANCHOR = (A.ISO_ANCHOR ?? {}) as Record<string, readonly [number, number]>;
+
+/** A swap ramp name from ISO_SWAPS ("roof", "flag", "company", "paint", "shirt", ...). */
+export type SwapKind = string;
 
 const INK = "#0b0e14";
 let sheetPx: ImageData | null = null;
@@ -29,8 +40,13 @@ export function onArtReady(f: () => void): void {
 }
 
 export function size(name: string): readonly [number, number] | null {
-  const r = ISO_ATLAS[name];
+  const r = ATLAS[name];
   return sheet && r ? [r[2], r[3]] : null;
+}
+
+/** The pixel inside a sprite that sits on its ground point, if the atlas gives one. */
+export function anchor(name: string): readonly [number, number] | null {
+  return ANCHOR[name] ?? null;
 }
 
 function rgb(hex: string): [number, number, number] {
@@ -45,14 +61,21 @@ function mixHex(a: string, b: string, t: number): string {
 }
 
 /** Dark-to-light ramp built from one colour (mirrors tint_ramp() in the generator). */
-function tintRamp(kind: SwapKind, c: string): string[] {
+function tintRamp(kind: SwapKind, c: string, len: number): string[] {
   const d0 = mixHex(c, INK, 0.72);
   const d1 = mixHex(c, INK, 0.4);
   const l1 = mixHex(c, "#ffffff", 0.25);
   const l2 = mixHex(c, "#ffffff", 0.5);
-  if (kind === "flag") return [d0, d1, c, l1];
+  if (len === 4) return [d0, d1, c, l1];
   if (kind === "company") return [d0, d1, mixHex(c, INK, 0.15), c, l2];
-  return [d0, d1, c, l1, l2];
+  if (len === 5) return [d0, d1, c, l1, l2];
+  // Any other length: spread evenly from dark to light around c.
+  const out: string[] = [];
+  for (let i = 0; i < len; i++) {
+    const t = len === 1 ? 0.5 : i / (len - 1);
+    out.push(t < 0.5 ? mixHex(c, INK, (0.5 - t) * 1.44) : mixHex(c, "#ffffff", t - 0.5));
+  }
+  return out;
 }
 
 const cache = new Map<string, HTMLCanvasElement>();
@@ -61,13 +84,15 @@ function tinted(name: string, swaps: [SwapKind, string][]): HTMLCanvasElement | 
   const key = `${name}|${swaps.map((s) => s.join(":")).join("+")}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const r = ISO_ATLAS[name];
+  const r = ATLAS[name];
   if (!r || !sheetPx) return null;
   const map = new Map<number, [number, number, number]>();
   for (const [k, col] of swaps) {
-    const to = tintRamp(k, col);
-    ISO_SWAPS[k].forEach((from, i) => {
-      const [a, b, c] = rgb(from);
+    const from = SWAPS[k];
+    if (!from) continue;
+    const to = tintRamp(k, col, from.length);
+    from.forEach((f, i) => {
+      const [a, b, c] = rgb(f);
       map.set((a << 16) | (b << 8) | c, rgb(to[i]!));
     });
   }
@@ -94,16 +119,42 @@ function tinted(name: string, swaps: [SwapKind, string][]): HTMLCanvasElement | 
   return cv;
 }
 
+export interface Source {
+  img: CanvasImageSource;
+  sx: number;
+  sy: number;
+  w: number;
+  h: number;
+}
+
+/** Where to blit a sprite from (a tinted copy if swaps are given), or null if it isn't available. */
+export function source(name: string, swaps: [SwapKind, string][] = []): Source | null {
+  const r = ATLAS[name];
+  if (!r || !sheet) return null;
+  const live = swaps.filter(([k]) => SWAPS[k]);
+  if (live.length) {
+    const cv = tinted(name, live);
+    return cv ? { img: cv, sx: 0, sy: 0, w: r[2], h: r[3] } : null;
+  }
+  return { img: sheet, sx: r[0], sy: r[1], w: r[2], h: r[3] };
+}
+
 /** Draw a sprite with its top-left at (x, y). Returns false if the art isn't available. */
 export function sprite(g: CanvasRenderingContext2D, name: string, x: number, y: number, swaps: [SwapKind, string][] = []): boolean {
-  const r = ISO_ATLAS[name];
-  if (!r || !sheet) return false;
-  if (swaps.length) {
-    const cv = tinted(name, swaps);
-    if (!cv) return false;
-    g.drawImage(cv, Math.round(x), Math.round(y));
-  } else {
-    g.drawImage(sheet, r[0], r[1], r[2], r[3], Math.round(x), Math.round(y), r[2], r[3]);
-  }
+  const s = source(name, swaps);
+  if (!s) return false;
+  g.drawImage(s.img, s.sx, s.sy, s.w, s.h, Math.round(x), Math.round(y), s.w, s.h);
   return true;
+}
+
+/** Topmost fully opaque pixel of a sprite (a chimney top, say), or null. */
+export function topPoint(name: string): [number, number] | null {
+  const r = ATLAS[name];
+  if (!r || !sheetPx) return null;
+  for (let y = 0; y < r[3]; y++) {
+    for (let x = 0; x < r[2]; x++) {
+      if (sheetPx.data[((r[1] + y) * sheetPx.width + r[0] + x) * 4 + 3] === 255) return [x, y];
+    }
+  }
+  return null;
 }

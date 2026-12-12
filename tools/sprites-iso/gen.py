@@ -1,14 +1,17 @@
 """Build the isometric sprite sheet for the pan/zoom city.
 
-    python -I tools/sprites-iso/gen.py [--preview DIR]
+    python tools/sprites-iso/gen.py [--preview DIR]
 
-Writes src/assets/iso.png and src/assets/iso.ts (ISO_ATLAS, ISO_SWAPS, sizes).
-With --preview, also writes iso-sheet.png and iso-scene.png (a 10x10 mock city)
-to DIR. Deterministic: same code, same pixels.
+Writes src/assets/iso.png and src/assets/iso.ts (ISO_ATLAS, ISO_SWAPS, ISO_ANCHOR,
+sizes). With --preview, also writes iso-sheet.png, iso-scene.png (a 10x10 mock
+city) and iso-scene2.png (traffic, walkers, industry) to DIR. Deterministic: same
+code, same pixels.
 
-Anchoring: every non-ground sprite is 64*n px wide with its n x n footprint
-diamond filling the bottom 32*n rows, bottom vertex at bottom-centre. Empty rows
-above the art are trimmed, so draw at (tileCentreX - 32n, diamondBottomY - h).
+Anchoring: every tile sprite is 64*n px wide with its n x n footprint diamond
+filling the bottom 32*n rows, bottom vertex at bottom-centre. Empty rows above the
+art are trimmed, so draw at (tileCentreX - 32n, diamondBottomY - h). Free-standing
+sprites (vehicles, walkers, ov_flag) are cropped tight instead and carry an anchor
+pixel in ISO_ANCHOR: draw at (groundX - ax, groundY - ay).
 """
 
 from __future__ import annotations
@@ -22,9 +25,11 @@ sys.path.insert(0, HERE)
 from PIL import Image  # noqa: E402
 
 import ground as G  # noqa: E402
+import industry as I  # noqa: E402
 import parcels as P  # noqa: E402
 import supply as S  # noqa: E402
-from iso import Iso  # noqa: E402
+import vehicles as V  # noqa: E402
+from iso import PAINT, SHIRT, Iso  # noqa: E402
 from palette import BG, CRIMSON, FLAG, ROOF  # noqa: E402
 from pix import rgba, swap  # noqa: E402
 
@@ -37,17 +42,32 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 OUT_PNG = os.path.join(ROOT, "src", "assets", "iso.png")
 OUT_TS = os.path.join(ROOT, "src", "assets", "iso.ts")
 
-GROUND = ["g_grass", "g_plaza", "g_road_x", "g_road_y", "g_road_cross", "g_water", "g_quay", "g_lot"]
+GROUND = ["g_grass", "g_plaza", "g_road_x", "g_road_y", "g_road_cross", "g_water", "g_quay", "g_lot", "g_yard"]
 SUPPLY = ["s_brickyard", "s_sawmill", "s_steel", "s_glassworks", "s_concrete", "s_linen", "s_coffee", "s_flour",
-          "s_market", "s_fuel"]
+          "s_market", "s_fuel", "s_paper", "s_clothing", "s_bread", "s_furniture"]
+INDUSTRY = ["i_shed", "i_workshop", "i_papermill", "i_garment", "i_bakery", "i_furniture"]
+VEHICLES = [f"v_{k}_{d}" for k in ("car", "van", "truck", "bus") for d in V.FACINGS]
+WALKERS = [f"p_walk_{d}_{f}" for d in V.FACINGS for f in (0, 1)]
+
+# Which sprites may carry each runtime swap ramp. Anything else carrying one is a bug.
+RAMP_OWNERS = {
+    "flag": lambda k: k in ("prime_building", "ov_flag"),
+    "company": lambda k: k == "r_company",
+    "paint": lambda k: k.startswith(("v_car", "v_van", "v_truck")),
+    "shirt": lambda k: k.startswith("p_walk"),
+}
 SHOPS = ["r_cafe", "r_records", "r_bakery", "r_books", "r_boutique", "r_grocer", "r_diner", "r_generic", "r_company",
          "r_vacant"]
 
 
+ANCHOR: dict[str, tuple[int, int]] = {}
+
+
 def build() -> dict[str, Iso]:
     spr: dict[str, Iso] = {}
+    ANCHOR.clear()
     for k in GROUND:
-        spr[k] = getattr(G, k)()
+        spr[k] = getattr(I if k == "g_yard" else G, k)()
     for k in ("h_row", "h_walkup", "h_loft", "h_duplex", "o_low", "o_glass", "o_tower", "prime_building"):
         spr[k] = getattr(P, k)()
     for k in SHOPS:
@@ -55,7 +75,24 @@ def build() -> dict[str, Iso]:
     for k in ("ov_tolet", "ov_boarded", "d_tree", "d_lamp", "d_bench"):
         spr[k] = getattr(G, k)()
     for k in SUPPLY:
-        spr[k] = getattr(S, k)()
+        spr[k] = getattr(S if hasattr(S, k) else I, k)()
+    for k in INDUSTRY + ["ov_picket", "ov_scaffold"]:
+        spr[k] = getattr(I, k)()
+    # free-standing sprites: (sprite, anchor) pairs, cropped tight below
+    free = {"ov_flag": I.ov_flag()}
+    for k in VEHICLES:
+        _, kind, d = k.split("_")
+        free[k] = V.vehicle(kind, d)
+    for k in WALKERS:
+        d, f = k.split("_")[2:]
+        free[k] = V.walker(d, int(f))
+    for k, (s, (ax, ay)) in free.items():
+        x0, y0, x1, y1 = s.im.getbbox()
+        s.im = s.im.crop((x0, y0, x1, y1))
+        s.w, s.h = x1 - x0, y1 - y0
+        s.px = s.im.load()
+        ANCHOR[k] = (ax - x0, ay - y0)
+        spr[k] = s
     # Only company-run shopfronts may carry the exact company ramp: nudge incidental
     # reds elsewhere (book spines, the pediment crest, TO LET lettering) one step off
     # so a runtime swap can never catch them.
@@ -68,8 +105,20 @@ def build() -> dict[str, Iso]:
         if k in GROUND:
             assert (s.w, s.h) == (64, 32), k
             continue
-        trim_top(s)
+        if k not in ANCHOR:
+            trim_top(s)
+    check_ramps(spr)
     return spr
+
+
+def check_ramps(spr) -> None:
+    ramps = {"flag": FLAG, "company": CRIMSON, "paint": PAINT, "shirt": SHIRT}
+    sets = {n: {rgba(c) for c in r} for n, r in ramps.items()}
+    for k, s in spr.items():
+        cols = {c for _, c in s.im.getcolors(1 << 16)}
+        for n, cs in sets.items():
+            if cols & cs and not RAMP_OWNERS[n](k):
+                raise SystemExit(f"{k} carries the {n} swap ramp")
 
 
 def trim_top(s: Iso) -> None:
@@ -111,17 +160,36 @@ def write_ts(rects, sheet: Image.Image) -> None:
         "",
         "export const ISO_TILE = { w: 64, h: 32 } as const;",
         "",
-        "/** Footprint in tiles per side (everything not listed is 1). */",
+        "/** Footprint in tiles per side (tile sprites not listed are 1). */",
         "export const ISO_FOOTPRINT: Record<string, number> = {",
         *[f'  "{k}": 2,' for k in SUPPLY],
         "};",
         "",
-        "/** Ramps swapped for an owner's colour at runtime (identical to SWAPS in sprites.ts). */",
+        "/**",
+        " * Ramps swapped at runtime, dark -> light. roof/flag/company are identical to SWAPS in sprites.ts.",
+        " *   roof:    every building, i_* and s_* sprite",
+        " *   flag:    prime_building and ov_flag",
+        " *   company: r_company only",
+        " *   paint:   v_car_*, v_van_*, v_truck_* bodies (buses keep a fixed livery)",
+        " *   shirt:   p_walk_* tops",
+        " */",
         "export const ISO_SWAPS = {",
         f"  roof: [{', '.join(q + c + q for c in ROOF)}],",
         f"  flag: [{', '.join(q + c + q for c in FLAG)}],",
         f"  company: [{', '.join(q + c + q for c in CRIMSON)}],",
+        f"  paint: [{', '.join(q + c + q for c in PAINT)}],",
+        f"  shirt: [{', '.join(q + c + q for c in SHIRT)}],",
         "} as const;",
+        "",
+        "/**",
+        " * Free-standing sprites (vehicles, walkers, ov_flag): the pixel inside the sprite that sits on",
+        " * the ground point it stands on (a vehicle's footprint centre, a walker's feet, the flag's pole",
+        " * base). Draw at (groundX - ax, groundY - ay). Tile sprites use the bottom-diamond rule instead.",
+        " * Vehicle facings name the screen direction of travel: se = +x, nw = -x, sw = +y, ne = -y.",
+        " */",
+        "export const ISO_ANCHOR: Record<string, readonly [number, number]> = {",
+        *[f'  "{k}": [{a[0]}, {a[1]}],' for k, a in sorted(ANCHOR.items())],
+        "};",
         "",
         f"export const ISO_SHEET_SIZE = [{sheet.width}, {sheet.height}] as const;",
         "",
@@ -217,6 +285,92 @@ def scene(spr: dict[str, Iso]) -> Image.Image:
     return img
 
 
+def scene2(spr) -> Image.Image:
+    """Traffic, walkers, the six industrial parcels and the four new wholesalers."""
+    NX, NY = 12, 8
+    W, H = (NX + NY) * 32 + 64, (NX + NY) * 16 + 200
+    ox, oy = NY * 32 + 32, 170
+    img = Image.new("RGBA", (W, H), rgba(BG))
+
+    def scr(gu, gv):  # world units (32 per tile) -> screen
+        return ox + gu - gv, oy + (gu + gv) / 2
+
+    ground: dict[tuple[int, int], str] = {}
+    for ty in range(NY):
+        for tx in range(NX):
+            g = "g_yard" if ty <= 1 else "g_grass"
+            if ty == 2 or ty == 5:
+                g = "g_road_x"
+            if tx == 8:
+                g = "g_road_cross" if ty in (2, 5) else "g_road_y"
+            if ty in (3, 4) and tx < 8:
+                g = "g_yard"
+            if ty >= 6 and tx > 8:
+                g = "g_lot" if (tx + ty) % 3 == 0 else "g_grass"
+            ground[(tx, ty)] = g
+    for (tx, ty), g in ground.items():
+        x, y = scr(tx * 32, ty * 32)
+        img.alpha_composite(spr[g].im, (int(x) - 32, int(y)))
+    items = []  # (depth, image, x, y)
+
+    def tile_obj(name, tx, ty, paint=None):
+        s = spr[name]
+        n = s.w // 64
+        if paint:
+            s = swap(s, dict(zip(ROOF, tint_ramp("roof", paint))))
+        x, y = scr(tx * 32, ty * 32)
+        items.append(((tx + n) * 32 + (ty + n) * 32, s.im, int(x) - s.w // 2, int(y) + 32 * n - s.h))
+
+    def free_obj(name, gu, gv, ramp=None, col=None, z=0, depth=None):
+        s = spr[name]
+        if ramp is not None:
+            s = swap(s, dict(zip(ramp, tint_ramp("roof", col))))
+        ax, ay = ANCHOR[name]
+        x, y = scr(gu, gv)
+        items.append((depth or gu + gv + 1, s.im, int(x) - ax, int(y) - z - ay))
+
+    for (k, tx) in zip(("s_paper", "s_clothing", "s_bread", "s_furniture"), (0, 2, 4, 6)):
+        tile_obj(k, tx, 0, "#2bb39a" if k == "s_bread" else None)
+    tile_obj("s_brickyard", 9, 0)
+    for k, name in enumerate(INDUSTRY):
+        tile_obj(name, k + 1, 3, "#d64b5a" if name == "i_garment" else None)
+    tile_obj("o_low", 10, 3)
+    tile_obj("h_walkup", 9, 4, "#2bb39a")
+    tile_obj("r_cafe", 10, 4)
+    tile_obj("i_workshop", 0, 4)
+    tile_obj("r_generic", 9, 6)
+    tile_obj("d_tree", 0, 3)
+    tile_obj("d_tree", 7, 6)
+    # overlays on two parcels, a flag on an owned roof
+    for (name, tx) in (("ov_picket", 4), ("ov_scaffold", 1)):
+        o = spr[name]
+        x, y = scr(tx * 32, 3 * 32)
+        items.append(((tx + 1) * 32 + 4 * 32 + 0.5, o.im, int(x) - 32, int(y) + 32 - o.h))
+    free_obj("ov_flag", 9 * 32 + 12, 4 * 32 + 12, z=40, depth=(10 + 5) * 32 + 0.5)  # on h_walkup's roof
+    # traffic on the two x-roads (lanes at v = 10.5 and 21.5) and the y-road (u = 10.5 / 21.5)
+    paints = ["#c84a3a", "#2bb39a", "#e3b341", "#8a6cf0", "#e8e4dc", "#3a6fd0", "#5c4a3a", "#d06aa0"]
+    cars = [("v_car_se", 1 * 32 + 6, 2 * 32 + 21.5), ("v_van_se", 4 * 32 + 2, 2 * 32 + 21.5),
+            ("v_bus_nw", 6 * 32 + 4, 2 * 32 + 10.5), ("v_car_nw", 2 * 32 + 10, 2 * 32 + 10.5),
+            ("v_truck_nw", 10 * 32 + 8, 2 * 32 + 10.5), ("v_car_se", 9 * 32 + 20, 2 * 32 + 21.5),
+            ("v_truck_se", 2 * 32 + 4, 5 * 32 + 21.5), ("v_car_nw", 6 * 32 + 6, 5 * 32 + 10.5),
+            ("v_bus_se", 10 * 32 + 2, 5 * 32 + 21.5), ("v_van_nw", 0 * 32 + 20, 5 * 32 + 10.5),
+            ("v_car_sw", 8 * 32 + 10.5, 0 * 32 + 20), ("v_truck_sw", 8 * 32 + 10.5, 3 * 32 + 26),
+            ("v_van_ne", 8 * 32 + 21.5, 4 * 32 + 6), ("v_car_ne", 8 * 32 + 21.5, 6 * 32 + 20),
+            ("v_bus_ne", 8 * 32 + 21.5, 1 * 32 + 6), ("v_car_sw", 8 * 32 + 10.5, 7 * 32 + 6)]
+    for k, (name, gu, gv) in enumerate(cars):
+        free_obj(name, gu, gv, None if "bus" in name else PAINT, paints[k % len(paints)])
+    shirts = ["#d64b5a", "#3fb0a5", "#e3b341", "#6a63b8", "#79b872", "#e8e4dc", "#f08a3a"]
+    walkers = [("p_walk_se_0", 1 * 32 + 3, 2 * 32 + 29), ("p_walk_se_1", 3 * 32 + 14, 2 * 32 + 29),
+               ("p_walk_nw_0", 5 * 32 + 8, 2 * 32 + 30), ("p_walk_sw_1", 8 * 32 + 29, 3 * 32 + 8),
+               ("p_walk_ne_0", 8 * 32 + 2, 4 * 32 + 12), ("p_walk_nw_1", 6 * 32 + 20, 5 * 32 + 2),
+               ("p_walk_se_0", 2 * 32 + 26, 5 * 32 + 3), ("p_walk_sw_0", 8 * 32 + 30, 6 * 32 + 22)]
+    for k, (name, gu, gv) in enumerate(walkers):
+        free_obj(name, gu, gv, SHIRT, shirts[k % len(shirts)])
+    for _, im, x, y in sorted(items, key=lambda it: it[0]):
+        img.alpha_composite(im, (x, y))
+    return img
+
+
 def preview_sheet(spr: dict[str, Iso]) -> Image.Image:
     keys = list(spr)
     cols = 8
@@ -246,6 +400,9 @@ def main() -> None:
         sc = scene(spr)
         sc.save(os.path.join(d, "iso-scene-1x.png"))
         sc.resize((sc.width * 2, sc.height * 2), Image.NEAREST).save(os.path.join(d, "iso-scene.png"))
+        sc2 = scene2(spr)
+        sc2.save(os.path.join(d, "iso-scene2-1x.png"))
+        sc2.resize((sc2.width * 2, sc2.height * 2), Image.NEAREST).save(os.path.join(d, "iso-scene2.png"))
         print("previews ->", d)
 
 

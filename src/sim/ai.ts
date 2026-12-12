@@ -162,6 +162,16 @@ function vulture(w: World, me: Company): void {
 export function raiseCash(w: World, me: Company): void {
   const burn = Math.max(0, -avgNet(w, me));
   const need = Math.max(0, -me.cash) + 6 * burn;
+  // Bridge loan first: the bank lends against the land before anyone defaults.
+  if (me.id !== YOU && me.cash < burn * 3) {
+    const loan = Math.min(creditLimit(w, me.id), Math.max(0, -me.cash) + burn * 4 + 10000);
+    if (loan > 5000) {
+      me.debt += loan;
+      me.cash += loan;
+      if (me.ai?.lifestyle) me.allowance = Math.round(me.allowance * 0.5);
+      if (w.mode === "story" || chance(w.rng, 0.5)) say(w, "The Lienhaven Ledger", `${me.short.toUpperCase()} TAKES $${Math.round(loan / 1000)}K BRIDGE LOAN; 'ROUTINE', INSISTS SPOKESMAN`, "good");
+    }
+  }
   const offers = w.offers
     .map((o) => ({ o, p: w.parcels[o.parcel]! }))
     .filter(({ o, p }) => {

@@ -43,15 +43,19 @@ describe("market", () => {
     expect(you.cash - cash).toBeLessThan(qty * you.cash);
   });
 
-  test("cornering linen hurts the shops that use it", () => {
+  test("cornering linen raises clothing prices, which hurts clothes shops", () => {
     const w = newStory(1);
     const you = w.companies[YOU]!;
-    you.cash = 1e7;
-    for (let i = 0; i < 6; i++) w.parcels.find((p) => p.owner !== YOU && p.use === "housing")!.owner = YOU; // more storage
+    you.cash = 1e8;
+    for (let i = 0; i < 12; i++) w.parcels.find((p) => p.owner !== YOU && p.use === "housing")!.owner = YOU; // more storage
     const hatter = w.parcels.find((p) => p.tenant?.name.includes("Hatters"))!;
     const before = inputMult(w, hatter);
-    for (const s of w.sites) if (s.goods.linen) buyGoods(w, YOU, s.id, "linen", Math.floor(s.goods.linen.stock * 0.85));
-    closeMonth(w);
-    expect(inputMult(w, hatter)).toBeLessThan(before - 0.2);
+    for (let m = 0; m < 5; m++) {
+      for (const s of w.sites) if (s.goods.linen) buyGoods(w, YOU, s.id, "linen", Math.floor(s.goods.linen.stock * 0.85), true);
+      closeMonth(w);
+    }
+    expect(w.priceIndex.linen!).toBeGreaterThan(1.8);
+    expect(w.priceIndex.clothing!).toBeGreaterThan(1.15);
+    expect(inputMult(w, hatter)).toBeLessThan(before - 0.03);
   });
 });

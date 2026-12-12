@@ -10,7 +10,7 @@ import { emit, say } from "./news";
 import { chance, next, range } from "./rng";
 import { YOU, type Company, type Parcel, type World } from "./types";
 
-export type Good = "timber" | "bricks" | "steel" | "glass" | "concrete" | "linen" | "coffee" | "flour" | "produce" | "fuel";
+export type Good = "timber" | "bricks" | "steel" | "glass" | "concrete" | "linen" | "coffee" | "flour" | "produce" | "fuel" | "paper" | "clothing" | "bread" | "furniture";
 
 export interface GoodDef {
   id: Good;
@@ -23,8 +23,10 @@ export interface GoodDef {
   spoil: number;
   /** Winter demand multiplier. */
   winter: number;
-  /** Building material (no shops use it yet). */
+  /** Building material: used in conversions and fit-outs. */
   build: boolean;
+  /** Made from other goods: wholesale price follows what the inputs cost. */
+  made?: Partial<Record<Good, number>>;
 }
 
 export const GOODS: Record<Good, GoodDef> = {
@@ -38,9 +40,19 @@ export const GOODS: Record<Good, GoodDef> = {
   flour: { id: "flour", name: "Flour", unit: "sack", base: 35, weight: 1, spoil: 0.03, winter: 1.1, build: false },
   produce: { id: "produce", name: "Produce", unit: "crate", base: 25, weight: 1, spoil: 0.25, winter: 1, build: false },
   fuel: { id: "fuel", name: "Heating fuel", unit: "barrel", base: 70, weight: 2, spoil: 0, winter: 1.9, build: false },
+  paper: { id: "paper", name: "Paper", unit: "carton", base: 100, weight: 1, spoil: 0, winter: 1, build: false, made: { timber: 0.75, fuel: 0.25 } },
+  clothing: { id: "clothing", name: "Clothing", unit: "box", base: 240, weight: 1, spoil: 0, winter: 1.05, build: false, made: { linen: 0.92, fuel: 0.08 } },
+  bread: { id: "bread", name: "Bread", unit: "tray", base: 70, weight: 1, spoil: 0.4, winter: 1.05, build: false, made: { flour: 0.8, fuel: 0.2 } },
+  furniture: { id: "furniture", name: "Furniture", unit: "piece", base: 400, weight: 4, spoil: 0, winter: 0.9, build: false, made: { timber: 0.6, steel: 0.15, linen: 0.25 } },
 };
 
-export const GOOD_ORDER: Good[] = ["produce", "flour", "coffee", "linen", "fuel", "timber", "bricks", "glass", "steel", "concrete"];
+export const GOOD_ORDER: Good[] = ["produce", "flour", "coffee", "linen", "fuel", "bread", "clothing", "paper", "furniture", "timber", "bricks", "glass", "steel", "concrete"];
+/** Groups for the market sheet. */
+export const GOOD_GROUPS: [string, Good[]][] = [
+  ["Raw goods", ["produce", "flour", "coffee", "linen", "fuel"]],
+  ["Made goods", ["bread", "clothing", "paper", "furniture"]],
+  ["Building materials", ["timber", "bricks", "glass", "steel", "concrete"]],
+];
 
 export interface SiteGood {
   stock: number;
@@ -100,9 +112,17 @@ const SITES: SiteSeed[] = [
   { name: "Harrow Clay & Brick", district: "Gilt Hill Rd", sprite: "s_brickyard", band: "north", goods: { bricks: 1.0 } },
   { name: "Gilt Hill Coal & Oil", district: "Gilt Hill Rd", sprite: "s_fuel", band: "north", goods: { fuel: 1.08 } },
   { name: "Brasswick Builders' Merchant", district: "Ledger Sq.", sprite: "s_steel", band: "north", goods: { timber: 1.18, bricks: 1.18, glass: 1.2, steel: 1.15 } },
+  { name: "Ledger Paper Merchants", district: "Ledger Sq.", sprite: "s_paper", band: "north", goods: { paper: 1.08 } },
+  { name: "Docks Paper Wharf", district: "The Docks", sprite: "s_paper", band: "east", goods: { paper: 0.94 } },
+  { name: "Rag Trade Exchange", district: "The Docks", sprite: "s_clothing", band: "east", goods: { clothing: 1.0 } },
+  { name: "Pinemoss Garment Wholesale", district: "Pinemoss", sprite: "s_clothing", band: "west", goods: { clothing: 0.93 } },
+  { name: "Morning Loaf Depot", district: "Kilnworks", sprite: "s_bread", band: "south", goods: { bread: 0.95 } },
+  { name: "Pinemoss Bread Co.", district: "Pinemoss", sprite: "s_bread", band: "west", goods: { bread: 1.02 } },
+  { name: "Sump Furniture Warehouse", district: "The Sump", sprite: "s_furniture", band: "south", goods: { furniture: 0.9 } },
+  { name: "Gilt Hill Showrooms", district: "Gilt Hill Rd", sprite: "s_furniture", band: "north", goods: { furniture: 1.15 } },
 ];
 
-const TARGET: Record<Good, number> = { timber: 300, bricks: 400, steel: 120, glass: 200, concrete: 260, linen: 500, coffee: 180, flour: 600, produce: 900, fuel: 400 };
+const TARGET: Record<Good, number> = { timber: 600, bricks: 400, steel: 160, glass: 200, concrete: 260, linen: 1800, coffee: 180, flour: 2000, produce: 900, fuel: 500, paper: 2500, clothing: 1600, bread: 4000, furniture: 700 };
 
 export function initMarket(w: World): void {
   const slots = siteSlots(w);
@@ -183,7 +203,7 @@ export function quoteSell(w: World, s: Site, g: Good, q: number): number {
 
 /** Hauling cost for q units over dist tiles. */
 export function haul(w: World, g: Good, dist: number, q: number): number {
-  return q * (2 + GOODS[g].weight * dist * 0.5) * w.priceLevel;
+  return q * (1 + GOODS[g].weight * dist * 0.4) * w.priceLevel;
 }
 
 /** Where goods are delivered to or collected from: the company's depot parcel, else the district centre. */
@@ -244,7 +264,7 @@ export interface TradeResult {
 
 const $ = (n: number) => `$${Math.round(n).toLocaleString()}`;
 
-export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: number): TradeResult {
+export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: number, direct = false): TradeResult {
   const c = w.companies[by]!;
   const s = w.sites[siteId];
   const sg = s?.goods[g];
@@ -253,7 +273,7 @@ export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: num
   if (q <= 0) return { ok: false, msg: "Pick an amount." };
   if (q > sg.stock * 0.9) return { ok: false, msg: `${s.name} only has ${Math.floor(sg.stock * 0.9)} to sell.` };
   const room = storageCap(w, c) - storageUsed(c);
-  if (q * GOODS[g].weight > room) return { ok: false, msg: `No room: you can store ${Math.floor(room / GOODS[g].weight)} more ${GOODS[g].unit}s. Own more land for more space.` };
+  if (!direct && q * GOODS[g].weight > room) return { ok: false, msg: `No room: you can store ${Math.floor(room / GOODS[g].weight)} more ${GOODS[g].unit}s. Own more land for more space.` };
   const cost = quoteBuy(w, s, g, q) + haul(w, g, siteDist(w, c, s), q);
   if (c.cash < cost) return { ok: false, msg: `That's ${$(cost)} delivered. You have ${$(c.cash)}.` };
   spend(c, cost);
@@ -262,11 +282,11 @@ export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: num
   const inv = (c.inventory[g] ??= { qty: 0, cost: 0 });
   inv.cost = (inv.cost * inv.qty + cost) / (inv.qty + q);
   inv.qty += q;
-  if (sg.bought > sg.target * 0.5 && by === YOU) say(w, "Gutter Press", `Mystery buyer empties ${s.name}. Staff 'baffled, delighted'.`, "info");
+  if (!direct && sg.bought > sg.target * 0.5 && by === YOU) say(w, "Gutter Press", `Mystery buyer empties ${s.name}. Staff 'baffled, delighted'.`, "info");
   return { ok: true, msg: `Bought ${q} ${GOODS[g].unit}s of ${GOODS[g].name.toLowerCase()} for ${$(cost)} delivered (${$(cost / q)} each).` };
 }
 
-export function sellGoods(w: World, by: string, siteId: number, g: Good, qty: number): TradeResult {
+export function sellGoods(w: World, by: string, siteId: number, g: Good, qty: number, _direct = false): TradeResult {
   const c = w.companies[by]!;
   const s = w.sites[siteId];
   const sg = s?.goods[g];
@@ -289,14 +309,17 @@ export function sellGoods(w: World, by: string, siteId: number, g: Good, qty: nu
 
 type Uses = Partial<Record<Good, number>>;
 const KINDS: [RegExp, Uses][] = [
-  [/caf|coffee|roast|espresso|tea room/i, { coffee: 0.25, produce: 0.08, flour: 0.05 }],
+  [/caf|coffee|roast|espresso|tea room/i, { coffee: 0.22, bread: 0.06, produce: 0.05 }],
   [/bak|patisser/i, { flour: 0.3, produce: 0.05, fuel: 0.05 }],
-  [/hat|cloth|vintage|outfit|boutique|concept|fine goods|tailor|barber/i, { linen: 0.3 }],
-  [/grocer|deli|provision|market|taqueria|diner|ramen|kitchen|wine|bar\b/i, { produce: 0.25, fuel: 0.04 }],
+  [/hat|cloth|vintage|outfit|boutique|concept|fine goods|tailor|barber/i, { clothing: 0.24 }],
+  [/grocer|deli|provision|market|taqueria|diner|ramen|kitchen|wine|bar\b/i, { produce: 0.22, bread: 0.06, fuel: 0.04 }],
   [/laundr/i, { fuel: 0.15, linen: 0.05 }],
+  [/interior|furnit/i, { furniture: 0.35 }],
 ];
 
 export function inputsOf(p: Parcel): Uses {
+  if (p.works) return {};
+  if (p.use === "office" && p.tenant) return { paper: 0.06, furniture: 0.02 };
   if (p.use !== "retail" || !p.tenant) return {};
   for (const [re, u] of KINDS) if (re.test(p.tenant.name)) return u;
   return {};
@@ -338,8 +361,16 @@ export function marketTick(w: World): void {
       const p0 = def.base * sg.base * w.priceLevel;
       const p = price(w, s, g);
       const flow = sg.target * 0.25;
-      const demand = flow * cityMult * (win ? def.winter : 1) * Math.pow(p0 / p, 0.6) * range(w.rng, 0.92, 1.08);
-      const supply = flow * sg.shock;
+      // Made goods also sell out of town, so their buyers are pickier about price.
+      const demand = flow * cityMult * (win ? def.winter : 1) * Math.pow(p0 / p, def.made ? 1.4 : 0.6) * range(w.rng, 0.92, 1.08);
+      // Suppliers send more when prices are high, less when they're low.
+      let supply = flow * sg.shock * clamp(Math.pow(p / p0, 0.7), 0.5, 1.6);
+      if (def.made) {
+        let cost = 0;
+        for (const [ig, share] of Object.entries(def.made) as [Good, number][]) cost += share * (w.priceIndex?.[ig] ?? 1);
+        // Makers cut output when inputs are dear; about 70% of an input rise reaches the shelf.
+        supply *= clamp(Math.pow(cost, -0.8), 0.3, 1.25);
+      }
       sg.stock = Math.max(sg.target * 0.04, sg.stock + supply - demand);
       sg.bought *= 0.3;
       // Shocks: booms and busts, strikes and fires.

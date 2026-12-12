@@ -12,9 +12,9 @@ export const B = {
   ripple: [1, 0.5, 0.3, 0.15] as const,
   rippleDistrict: 0.05,
   rentStepCap: 1.2,
-  yield: { housing: 0.06, retail: 0.075, office: 0.065 } as Record<Use, number>,
-  afford: { housing: 0.25, retail: 0.3, office: 0.25 } as Record<Use, number>,
-  revBase: { housing: 9000, retail: 11000, office: 12000 } as Record<Use, number>,
+  yield: { housing: 0.06, retail: 0.075, office: 0.065, industry: 0.08 } as Record<Use, number>,
+  afford: { housing: 0.25, retail: 0.3, office: 0.25, industry: 0.3 } as Record<Use, number>,
+  revBase: { housing: 9000, retail: 11000, office: 12000, industry: 10000 } as Record<Use, number>,
   taxRate: 0.024,
   upkeepRate: 0.012,
   inflation: 1.002,
@@ -36,7 +36,7 @@ export function fundamental(w: World, p: Parcel): number {
 
 /** Market value V = F x (1 + C). */
 export function value(w: World, p: Parcel): number {
-  return fundamental(w, p) * (1 + p.comp);
+  return fundamental(w, p) * (1 + p.comp) + (p.fitout ?? 0) * w.priceLevel;
 }
 
 export function marketRent(w: World, p: Parcel): number {
@@ -62,6 +62,7 @@ export function approvalMult(c: Company | undefined): number {
 
 export function tenantRevenue(w: World, p: Parcel): number {
   if (!p.tenant) return 0;
+  if (p.works) return p.works.hist[p.works.hist.length - 1]?.sales ?? 0;
   const opCo = p.tenant.op !== LOCALS ? w.companies[p.tenant.op] : undefined;
   return p.tenant.scale * potentialRevenue(w, p) * revenueMod(w, p) * approvalMult(opCo) * inputMult(w, p);
 }
@@ -176,6 +177,10 @@ export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: st
   }
   if (buyer !== LOCALS) w.companies[buyer]!.cash -= price;
 
+  if (p.works && p.tenant?.op === seller) {
+    p.tenant.op = buyer;
+    if (buyer === LOCALS) p.tenant.name = p.tenant.name.replace(/^\S+/, "Brasswick");
+  }
   p.owner = buyer;
   p.ask = null;
   p.frozenUntil = 0;
@@ -202,7 +207,7 @@ export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: st
 }
 
 export function emptyLedger(month: number): MonthLedger {
-  return { month, rentIn: 0, revenue: 0, rentOut: 0, wages: 0, tax: 0, upkeep: 0, interest: 0, estate: 0, services: 0, other: 0, net: 0, cash: 0 };
+  return { month, rentIn: 0, revenue: 0, rentOut: 0, wages: 0, tax: 0, upkeep: 0, interest: 0, estate: 0, services: 0, other: 0, supplies: 0, net: 0, cash: 0 };
 }
 
 /** Compute one month of accounts for a company without applying it. */
@@ -217,8 +222,8 @@ export function monthAccounts(w: World, c: Company): MonthLedger {
       if (t && t.op !== c.id) l.rentIn += rentPaid(w, p);
     }
     if (t && t.op === c.id) {
-      shops++;
-      l.revenue += tenantRevenue(w, p);
+      if (!p.works) shops++;
+      if (!p.works) l.revenue += tenantRevenue(w, p);
       if (p.owner !== c.id) l.rentOut += rentPaid(w, p);
     }
   }
@@ -227,7 +232,12 @@ export function monthAccounts(w: World, c: Company): MonthLedger {
   l.estate = c.allowance;
   l.services = (c.lawyers ? B.lawyersFee : 0) + (c.pr ? B.prFee : 0);
   l.other = c.pendingOther;
-  l.net = l.rentIn + l.revenue - l.rentOut - l.wages - l.tax - l.upkeep - l.interest - l.estate - l.services + l.other;
+  if (c.works) {
+    l.revenue += c.works.sales;
+    l.wages += c.works.wages;
+    l.supplies += c.works.supplies;
+  }
+  l.net = l.rentIn + l.revenue - l.rentOut - l.wages - l.tax - l.upkeep - l.interest - l.estate - l.services - l.supplies + l.other;
   return l;
 }
 
