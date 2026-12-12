@@ -5,12 +5,12 @@ import { next, pick, range, type RngState } from "./rng";
 import type { Archetype, Background, Company, CompanyId, Persona } from "./types";
 
 export const PERSONAS: Record<Archetype, Persona> = {
-  heir: { archetype: "heir", aggression: 0.25, dirt: 0.15, pride: 0.45, cushion: 6, lifestyle: true, vulture: 0.1, lobbyist: 0.6, favourites: ["lawsuit", "sweetener", "rumour"] },
-  disruptor: { archetype: "disruptor", aggression: 0.7, dirt: 0.45, pride: 0.1, cushion: 2, lifestyle: false, vulture: 0.2, lobbyist: 0.2, favourites: ["poach", "rumour", "smear"] },
-  fixer: { archetype: "fixer", aggression: 0.55, dirt: 0.9, pride: 0.2, cushion: 4, lifestyle: false, vulture: 0.3, lobbyist: 0.9, favourites: ["inspector", "sweetener", "lawsuit"] },
-  ledger: { archetype: "ledger", aggression: 0.2, dirt: 0.1, pride: 0.25, cushion: 12, lifestyle: false, vulture: 0.95, lobbyist: 0.2, favourites: ["intel", "lawsuit"] },
-  conglomerate: { archetype: "conglomerate", aggression: 0.35, dirt: 0.35, pride: 0.3, cushion: 8, lifestyle: false, vulture: 0.5, lobbyist: 0.7, favourites: ["rumour", "lawsuit", "intel"] },
-  brand: { archetype: "brand", aggression: 0.5, dirt: 0.6, pride: 0.2, cushion: 5, lifestyle: false, vulture: 0.3, lobbyist: 0.4, favourites: ["poach", "smear", "mould"] },
+  heir: { archetype: "heir", thrift: 0.6, industrial: 0.1, aggression: 0.25, dirt: 0.15, pride: 0.45, cushion: 6, lifestyle: true, vulture: 0.1, lobbyist: 0.6, favourites: ["lawsuit", "sweetener", "rumour"] },
+  disruptor: { archetype: "disruptor", thrift: 0.9, industrial: 0.5, aggression: 0.7, dirt: 0.45, pride: 0.1, cushion: 2, lifestyle: false, vulture: 0.2, lobbyist: 0.2, favourites: ["poach", "rumour", "smear"] },
+  fixer: { archetype: "fixer", thrift: 0.5, industrial: 0.3, aggression: 0.55, dirt: 0.9, pride: 0.2, cushion: 4, lifestyle: false, vulture: 0.3, lobbyist: 0.9, favourites: ["inspector", "agitator", "sweetener", "lawsuit"] },
+  ledger: { archetype: "ledger", thrift: 0.4, industrial: 0.6, aggression: 0.2, dirt: 0.1, pride: 0.25, cushion: 12, lifestyle: false, vulture: 0.95, lobbyist: 0.2, favourites: ["intel", "lawsuit"] },
+  conglomerate: { archetype: "conglomerate", thrift: 0.25, industrial: 0.9, aggression: 0.35, dirt: 0.35, pride: 0.3, cushion: 8, lifestyle: false, vulture: 0.5, lobbyist: 0.7, favourites: ["rumour", "lawsuit", "intel"] },
+  brand: { archetype: "brand", thrift: 0.5, industrial: 0.4, aggression: 0.5, dirt: 0.6, pride: 0.2, cushion: 5, lifestyle: false, vulture: 0.3, lobbyist: 0.4, favourites: ["poach", "smear", "agitator", "mould"] },
 };
 
 export const ARCHETYPE_LABEL: Record<Archetype, string> = {

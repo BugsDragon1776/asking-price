@@ -4,6 +4,7 @@
 import { label, marketRent, spend } from "./economy";
 import { chance } from "./rng";
 import { emit, say } from "./news";
+import { BIZ, strike } from "./industry";
 import { LOCALS, YOU, type CompanyId, type Parcel, type SchemeId, type World } from "./types";
 
 export type Target = { parcel: number } | { company: CompanyId };
@@ -28,13 +29,14 @@ export const SCHEMES: Record<SchemeId, SchemeDef> = {
   poach: { id: "poach", name: "Tenant poaching", tier: 1, blurb: "Offer their tenant 3 months rent-free in your empty unit of the same type.", on: "rented", cost: 0, heat: 2, evidence: 0, traced: 1 },
   intel: { id: "intel", name: "Private investigator", tier: 1, blurb: "Exact cash, margins and plans on a rival for 6 months.", on: "company", cost: 8000, heat: 4, evidence: 0.1, traced: 0.2 },
   rumour: { id: "rumour", name: "Whisper to the bank", tier: 2, blurb: "'Liquidity concerns.' Their interest rate rises 2 points for 6 months.", on: "company", cost: 10000, heat: 8, evidence: 0.2, traced: 0.35 },
-  smear: { id: "smear", name: "Smear video", tier: 2, blurb: "Pay an influencer to roast one of their businesses. Sales -20% for 4 months; their approval drops.", on: "shop", cost: 8000, heat: 7, evidence: 0.15, traced: 0.3 },
-  mould: { id: "mould", name: "Mouldy produce", tier: 3, blurb: "Someone slips spoiled food onto their shelves. Sales -45% for 3 months.", on: "shop", cost: 12000, heat: 14, evidence: 0.3, traced: 0.3 },
-  inspector: { id: "inspector", name: "Greased inspector", tier: 3, blurb: "A building inspector finds 'violations'. A shop closes for 2 months; a rented unit loses its tenant.", on: "parcel", cost: 20000, heat: 18, evidence: 0.35, traced: 0.25 },
+  smear: { id: "smear", name: "Smear video", tier: 2, blurb: "Pay an influencer to roast one of their businesses. Sales -15% for 3 months; their approval drops.", on: "shop", cost: 8000, heat: 7, evidence: 0.15, traced: 0.3 },
+  mould: { id: "mould", name: "Mouldy produce", tier: 3, blurb: "Someone slips spoiled food onto their shelves. Sales -35% for 2 months.", on: "shop", cost: 12000, heat: 14, evidence: 0.3, traced: 0.3 },
+  inspector: { id: "inspector", name: "Greased inspector", tier: 3, blurb: "A building inspector finds 'violations'. A business shuts for most of a month; a rented unit loses its tenant.", on: "parcel", cost: 20000, heat: 18, evidence: 0.35, traced: 0.25 },
+  agitator: { id: "agitator", name: "Union organiser", tier: 2, blurb: "Pay a 'concerned organiser' to work their factory gate. Crew morale -22; a shaky crew may vote to strike.", on: "shop", cost: 9000, heat: 9, evidence: 0.2, traced: 0.3 },
   sweetener: { id: "sweetener", name: "Council sweetener", tier: 3, blurb: "An envelope for a councillor: +35% support on the bill in committee.", on: "company", cost: 15000, heat: 16, evidence: 0.3, traced: 0.2 },
 };
 
-export const SCHEME_ORDER: SchemeId[] = ["lawsuit", "poach", "intel", "rumour", "smear", "mould", "inspector", "sweetener"];
+export const SCHEME_ORDER: SchemeId[] = ["lawsuit", "poach", "intel", "rumour", "smear", "agitator", "mould", "inspector", "sweetener"];
 
 /** Above this Heat no fixer will take your money. */
 export const HEAT_CEILING = 80;
@@ -98,8 +100,11 @@ export function blocked(w: World, by: CompanyId, id: SchemeId, t: Target): strin
     if (id === "poach" && !vacantMatch(w, by, p)) return `You need an empty ${p.use} unit to move them into.`;
     if ((id === "smear" || id === "mould") && p.mods.some((m) => m.until > w.month && m.mult < 1)) return "That business is already reeling.";
     if (id === "mould" && p.use !== "retail") return "Only works on a shop.";
+    if (id === "agitator" && !p.works) return "No crew there to stir up.";
+    if (id === "agitator" && p.works && p.works.strikeUntil > w.month) return "They're already out on strike.";
   }
   if (id === "sweetener" && (!w.bill || w.bill.result)) return "No bill in committee.";
+  if (id === "rumour" && (w.companies[victim]!.rateBumpUntil ?? 0) > w.month) return `Their bank is already nervous, until ${monthName(w.companies[victim]!.rateBumpUntil!)}. It doesn't stack.`;
   if (id === "intel" && (c.intel[victim] ?? 0) > w.month + 1) return "Your investigator is already on it.";
   return null;
 }
@@ -184,6 +189,18 @@ export function runScheme(w: World, by: CompanyId, id: SchemeId, t: Target): Sch
         msg = `${p!.code} failed inspection. ${name} moved out.`;
       }
       break;
+    case "agitator": {
+      const x = p!.works!;
+      x.morale = Math.max(0, x.morale - 22);
+      x.unrest = x.morale >= 50 ? 0 : x.morale >= 40 ? 1 : x.morale >= 30 ? 2 : 3;
+      const trade = BIZ[x.kind].trade;
+      w.unrest[trade] = (w.unrest[trade] ?? 0) + 10;
+      if (x.unrest === 3 && chance(w.rng, 0.5)) {
+        strike(w, p!, x, null);
+        msg = `The organiser had them out by Friday. ${place} is on strike.`;
+      } else msg = `Leaflets at the gate of ${place}. Morale's down to ${Math.round(x.morale)}.`;
+      break;
+    }
     case "sweetener": {
       const b = w.bill!;
       const wants = b.sponsor === by ? 1 : -1;
@@ -220,6 +237,8 @@ function headline(w: World, id: SchemeId, victim: CompanyId, by: CompanyId | nul
       return `HEALTH SCARE: shoppers find 'something furry' at ${v} store.${who}`;
     case "inspector":
       return `Inspectors find 'irregularities' at ${v} property.${who}`;
+    case "agitator":
+      return `'Conditions are Victorian', says organiser outside ${v} works.${who}`;
     case "sweetener":
       return `Councillor spotted with 'unusually thick' birthday card.`;
     default:

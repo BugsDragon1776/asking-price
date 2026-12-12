@@ -7,6 +7,11 @@ import {
   COMMITTEE_MONTHS,
   SCHEMES,
   SCHEME_ORDER,
+  BUY_DUTY,
+  SELL_FEE,
+  HEAT_CEILING,
+  recentUses,
+  schemeHeat,
   TRAIT_LABEL,
   YOU,
   LOCALS,
@@ -130,6 +135,8 @@ function schemeButtons(ctx: Ctx, ids: SchemeId[], target: () => { parcel: number
     const s = SCHEMES[id];
     const why = blocked(w, YOU, id, target());
     const cost = schemeCost(w, YOU, id);
+    const heat = Math.round(schemeHeat(w, YOU, id));
+    const uses = recentUses(w, YOU, id);
     return h(
       "div",
       { class: `scheme t${s.tier}` },
@@ -137,12 +144,21 @@ function schemeButtons(ctx: Ctx, ids: SchemeId[], target: () => { parcel: number
         "div",
         { class: "scheme-head" },
         h("b", {}, s.name),
-        h("span", { class: "dim small" }, `${cost ? money(cost) : "free"} · Heat +${s.heat}${s.evidence ? ` · ${Math.round(s.evidence * 100)}% evidence` : ""}`),
+        h("span", { class: `small ${uses ? "warn-t" : "dim"}` }, `${cost ? money(cost) : "free"} · Heat +${heat}${s.evidence ? ` · ${Math.round(s.evidence * 100)}% evidence` : ""}`),
       ),
       h("p", { class: "dim small" }, s.blurb),
+      uses ? h("p", { class: "small warn-t" }, `Used ${uses}× this year: word's out, so it costs more and runs hotter each time.`) : null,
       why ? h("p", { class: "dim small blocked" }, why) : btn("Do it", () => ctx.act(scheme(w, id, target())), s.tier === 3 ? "danger small" : "small"),
     );
   });
+}
+
+/** Where your Heat stands against the audit line and the fixers' ceiling. */
+function heatLine(w: World): string {
+  const heat = Math.round(w.companies[YOU]!.heat);
+  if (heat >= HEAT_CEILING) return `Your Heat: ${heat}. Auditors are on you, and no fixer will take a serious job until it's under ${HEAT_CEILING}.`;
+  if (heat >= 50) return `Your Heat: ${heat}. Auditors are looking: expect fines each quarter until it cools. Over ${HEAT_CEILING}, fixers stop answering.`;
+  return `Your Heat: ${heat}. At 50 the city starts auditing you (fines each quarter). Heat cools a little every month.`;
 }
 
 function parcelSchemes(ctx: Ctx, p: Parcel): HTMLElement | null {
@@ -154,6 +170,7 @@ function parcelSchemes(ctx: Ctx, p: Parcel): HTMLElement | null {
     const on = SCHEMES[id].on;
     if (on === "company") return false;
     if (id === "lawsuit") return rivalOwner;
+    if (id === "agitator") return rivalShop && !!p.works;
     if (on === "shop") return rivalShop;
     if (on === "rented") return rivalOwner && p.tenant?.op === LOCALS;
     return true;
@@ -164,7 +181,7 @@ function parcelSchemes(ctx: Ctx, p: Parcel): HTMLElement | null {
     "details",
     { class: "tricks" },
     h("summary", {}, `Dirty tricks against ${label(w, victim)}`),
-    h("p", { class: "dim small" }, `Your Heat: ${Math.round(w.companies[YOU]!.heat)}. At 50+ the city starts auditing you.`),
+    h("p", { class: "dim small" }, heatLine(w)),
     ...schemeButtons(ctx, ids, () => ({ parcel: p.id })),
   );
 }
@@ -233,7 +250,11 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
   for (const m of p.mods) if (m.until > w.month) els.push(h("p", { class: `note ${m.mult < 1 ? "bad" : "good"}` }, `${m.why}: sales ${m.mult < 1 ? "-" : "+"}${Math.round(Math.abs(1 - m.mult) * 100)}% until ${dateLabel(m.until)}.`));
   if (op && op.id !== YOU) {
     const next = (p.leasePhase - (w.month % 6) + 6) % 6 || 6;
-    els.push(h("p", { class: "note bad" }, `${op.short} runs this business and pays ${money(p.rent)}/mo rent. When nearby comps rise, the rent jumps at renewal (next in ${next} mo).`));
+    els.push(
+      p.owner === op.id
+        ? h("p", { class: "note" }, `${op.short} owns the land and runs the business: no rent to squeeze. Hit the business itself, or its supplies.`)
+        : h("p", { class: "note bad" }, `${op.short} runs this business and pays ${money(p.rent)}/mo rent. When nearby comps rise, the rent jumps at renewal (next in ${next} mo).`),
+    );
   }
   if (p.frozenUntil > w.month) els.push(h("p", { class: "note bad" }, `⚖ Frozen until ${dateLabel(p.frozenUntil)}: it can't be sold.`));
   const pending = w.decisions.find((d) => d.parcel === p.id);
@@ -257,7 +278,7 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
         h(
           "div",
           { class: "actions" },
-          btn(`Buy at asking price · ${money(p.ask)}`, () => ctx.act(buyAtAsk(w, p.id)), "primary", you.cash < p.ask),
+          btn(`Buy at asking price · ${money(p.ask)} + ${money(p.ask * BUY_DUTY)} duty`, () => ctx.act(buyAtAsk(w, p.id)), "primary", you.cash < p.ask * (1 + BUY_DUTY)),
           you.cash < p.ask ? h("p", { class: "dim" }, `You have ${money(you.cash)}. Borrow on the Books tab.`) : null,
           h("p", { class: "dim" }, `Buying at ${pct(p.ask / v - 1)} over value records a high comp: neighbours' values, taxes and rents go up.`),
         ),
@@ -299,7 +320,7 @@ export function parcelPanel(ctx: Ctx): HTMLElement {
     }
     els.push(parcelSchemes(ctx, p));
   } else {
-    const [sl, get] = slider(ctx, `list-${p.id}`, 85, 140, 110, (x) => `${x}% · ${money((v * x) / 100)}`);
+    const [sl, get] = slider(ctx, `list-${p.id}`, 85, 140, 110, (x) => `${x}% · ${money((v * x) / 100)} · you net ${money(((v * x) / 100) * (1 - SELL_FEE))}`);
     els.push(
       h(
         "div",
@@ -660,8 +681,16 @@ export function helpPanel(w: World, version: string, onMenu: () => void): HTMLEl
       h("li", {}, h("b", {}, "Cut their sales. "), "Lobby City Hall for bills that hurt their kind of business. Or play dirty: smear videos, mouldy produce, a greased inspector."),
       h("li", {}, h("b", {}, "Wait with a knife. "), "Place standing offers on their land. The moment they're distressed, the best offer fires before anyone else gets a look."),
     ),
+    h(
+      "p",
+      {},
+      h("b", {}, "Industry. "),
+      story ? "Ashcombe's family firm runs a garment mill on the estate, the cheap way: a crew one bad month from walking out. " : "",
+      "Buy an industrial unit and convert it into a factory. Set the crew, the pay and the output. Short-staff them and profit jumps, until they vote to strike. A strike spreads through the trade to every shaky crew, rivals' included. Corner a factory's input and it grinds to a halt. Tap any number for its history.",
+    ),
+    h("p", {}, h("b", {}, "Zoning. "), "A parcel's zone decides what it can become. The planning committee can change it: your approval helps, your Heat hurts, and an envelope for the chair helps more."),
     h("p", {}, h("b", {}, "Heat. "), "Every dirty trick raises your Heat and may leave evidence. Over 50, auditors come. Lawyers and a PR firm help, at a monthly price. Rivals play by the same rules, and they will come for you."),
-    h("p", { class: "dim" }, "Overlays: Owner shows who holds what. Comps shows where prices were pumped (gold) or dumped (blue). Squeeze shows how close each tenant is to being priced out (red)."),
+    h("p", { class: "dim" }, "Overlays: Owner shows who holds what. ★ Mine fades everything that isn't yours. Comps shows where prices were pumped (gold) or dumped (blue). Squeeze shows how close each tenant is to being priced out (red)."),
     h("p", { class: "dim" }, "Time runs in months. The game pauses itself when something big happens. It saves every month."),
     h("div", { class: "row" }, btn("Main menu & save slots", onMenu)),
     h("p", { class: "dim small" }, `Asking Price · build ${version}`),

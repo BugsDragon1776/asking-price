@@ -35,7 +35,7 @@ const SLOTS = 3;
 const slotKey = (n: number) => `asking-price-slot-${n}`;
 const LAST_SLOT = "asking-price-last-slot";
 /** Real milliseconds per game month at each speed. */
-const MONTH_MS = [0, 12000, 6000, 2500];
+const MONTH_MS = [0, 7000, 3500, 1500];
 
 let slot = Number(localStorage.getItem(LAST_SLOT) ?? "0") || 0;
 let w: World = loadSlot(slot) ?? newStory(1);
@@ -165,7 +165,7 @@ function renderTop(): void {
   const y = w.companies[YOU]!;
   const acc = monthAccounts(w, y);
   const net = acc.net - acc.other;
-  const left = w.months > 0 ? h("small", {}, ` · ${Math.max(0, w.months - w.month)}mo left`) : null;
+  const left = w.months > 0 ? h("small", { title: "months left" }, ` · ${Math.max(0, w.months - w.month)} mo`) : null;
   const rankList = [...w.order].sort((a, b) => shownWorth(w, b) - shownWorth(w, a));
   const target = watched();
   const tc = target ? w.companies[target]! : null;
@@ -395,10 +395,22 @@ function syncTrips(): void {
 
 // ---------------------------------------------------------------- modals
 
-function openModal(content: HTMLElement, cls = ""): void {
-  closeModal();
+const sheetStack: HTMLElement[] = [];
+
+function openModal(content: HTMLElement, cls = "", stack = false): void {
+  if (stack && modal) {
+    modal.remove();
+    sheetStack.push(modal);
+    modal = null;
+  } else {
+    sheetStack.length = 0;
+    closeModal();
+  }
   speed = 0;
-  modal = h("div", { class: `modal-bg ${cls}` }, h("div", { class: "modal" }, content));
+  const bg = h("div", { class: `modal-bg ${cls}` }, h("div", { class: "modal" }, content));
+  // Info sheets close on a tap outside them; decisions and endings need an answer.
+  if (cls.includes("stat-modal")) bg.addEventListener("click", (e) => e.target === bg && closeModal());
+  modal = bg;
   document.body.append(modal);
   renderAll();
 }
@@ -414,7 +426,7 @@ document.addEventListener(
     if (!sh) return;
     e.preventDefault();
     e.stopPropagation();
-    openModal(sh, "stat-modal");
+    openModal(sh, "stat-modal", !!modal?.classList.contains("stat-modal"));
   },
   true,
 );
@@ -431,7 +443,8 @@ function openHoldings(): void {
 
 function closeModal(): void {
   modal?.remove();
-  modal = null;
+  modal = sheetStack.pop() ?? null;
+  if (modal) document.body.append(modal);
 }
 
 function decisionModal(id: number): void {

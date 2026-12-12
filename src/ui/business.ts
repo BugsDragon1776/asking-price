@@ -4,13 +4,22 @@ import {
   BIZ,
   FACTORIES,
   GOODS,
+  units,
   PLAIN,
   SHOPS,
   UNREST_LABEL,
   YOU,
   ZONE_LABEL,
+  applyRezone,
   bonus,
   buyShortfall,
+  crewNeed,
+  rezoneBlocked,
+  rezoneFee,
+  rezoneOdds,
+  setOutput,
+  sweetenerFee,
+  type Zone,
   buyoutCost,
   canConvert,
   closeWorks,
@@ -51,7 +60,6 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
   const mine = p.tenant.op === YOU;
   const last = x.hist[x.hist.length - 1];
   const striking = x.strikeUntil > w.month;
-  const rec = recStaff(p, x.kind);
   if (!mine) {
     // Outsiders only see what's public: a picket line, or rumours.
     const seen = hasIntel(w, YOU, p.tenant.op);
@@ -65,6 +73,12 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
   }
   const key = `staff-${p.id}`;
   const payKey = `pay-${p.id}`;
+  const outKey = `out-${p.id}`;
+  const floorKey = `floor-${p.id}`;
+  const isFactory = def.type === "factory";
+  const output = ctx.sliders[outKey] ?? Math.round((x.output ?? 1) * 100);
+  const floor = ctx.sliders[floorKey] ?? Math.round((x.floor ?? 0) * 100);
+  const need = () => crewNeed(p, { kind: x.kind, output: (ctx.sliders[outKey] ?? Math.round((x.output ?? 1) * 100)) / 100 });
   const staff = ctx.sliders[key] ?? x.staff;
   const pay = ctx.sliders[payKey] ?? Math.round(x.pay * 100);
   const wageLbl = h("span", { class: "slider-val" });
@@ -73,10 +87,36 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
     const s = ctx.sliders[key] ?? x.staff;
     const pp = ctx.sliders[payKey] ?? Math.round(x.pay * 100);
     wageLbl.textContent = `${exact(s * wageRate(w) * (pp / 100))}/mo`;
-    const t = moraleTarget(w, p, { ...x, staff: s, pay: pp / 100 });
-    effLbl.textContent = `${s} of ${rec} recommended · output ${Math.round(staffEff(s, rec) * 100)}% · morale heads to ${Math.round(t)}${t < 30 ? " (strike territory)" : t < 50 ? " (trouble brewing)" : ""}`;
+    const o = (ctx.sliders[outKey] ?? Math.round((x.output ?? 1) * 100)) / 100;
+    const n = need();
+    const t = moraleTarget(w, p, { ...x, staff: s, pay: pp / 100, output: o });
+    effLbl.textContent = `${s} of ${n} needed${isFactory ? ` at ${Math.round(o * 100)}% output` : ""} · crew pace ${Math.round(staffEff(s, n) * 100)}% · morale heads to ${Math.round(t)}${t < 30 ? " (strike territory)" : t < 50 ? " (trouble brewing)" : ""}`;
   };
-  const staffIn = h("input", { type: "range", min: 0, max: rec * 2, step: 1, value: staff }) as HTMLInputElement;
+  const staffIn = h("input", { type: "range", min: 0, max: recStaff(p, x.kind) * 2, step: 1, value: staff }) as HTMLInputElement;
+  const outIn = h("input", { type: "range", min: 40, max: 100, step: 10, value: output }) as HTMLInputElement;
+  const outLbl = h("span", { class: "slider-val" }, `${output}%`);
+  outIn.addEventListener("input", () => {
+    ctx.sliders[outKey] = Number(outIn.value);
+    outLbl.textContent = `${outIn.value}%`;
+    upd();
+  });
+  const floorChips = h(
+    "div",
+    { class: "chips" },
+    ...[0, 80, 90, 100, 110].map((f) =>
+      h(
+        "button",
+        {
+          class: `chip ${floor === f ? "on" : ""}`,
+          onclick: () => {
+            ctx.sliders[floorKey] = f;
+            ctx.rerender();
+          },
+        },
+        f ? `≥ ${f}%` : "Any price",
+      ),
+    ),
+  );
   staffIn.addEventListener("input", () => {
     ctx.sliders[key] = Number(staffIn.value);
     upd();
@@ -102,13 +142,16 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
       ? h(
           "div",
           { class: "grid2" },
-          def.type === "factory" ? kv("Made last month", `${last.made} ${GOODS[def.out!].unit}s`, "", `b:${p.id}:made`) : null,
+          def.type === "factory" ? kv("Made last month", `${last.made} ${units(def.out!, last.made)}`, "", `b:${p.id}:made`) : null,
           kv("Sales", `${money(last.sales)}/mo`, "", `b:${p.id}:sales`),
           kv("Supplies", `${money(-last.supplies, true)}/mo`, "down", `b:${p.id}:supplies`),
           kv("Wages", `${money(-last.wages, true)}/mo`, "down", `b:${p.id}:wages`),
           kv("Profit", `${money(last.profit, true)}/mo`, last.profit < 0 ? "down" : "up", `b:${p.id}:profit`),
         )
       : h("p", { class: "dim small" }, "First month's figures arrive at month end."),
+    isFactory ? h("div", { class: "label" }, "Output") : null,
+    isFactory ? h("div", { class: "slider" }, outIn, outLbl) : null,
+    isFactory ? h("p", { class: "dim small" }, "Flooding the market drives your own price down. Run lighter and the crew you need shrinks with it.") : null,
     h("div", { class: "label" }, "Staff"),
     h("div", { class: "slider" }, staffIn, wageLbl),
     h("div", { class: "label" }, "Pay vs the going rate"),
@@ -117,9 +160,31 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
     h(
       "div",
       { class: "row wrap" },
-      h("button", { class: "btn primary", onclick: () => ctx.act(setStaff(w, p.id, ctx.sliders[key] ?? x.staff, (ctx.sliders[payKey] ?? x.pay * 100) / 100)) }, "Apply"),
+      h(
+        "button",
+        {
+          class: "btn primary",
+          onclick: () => {
+            if (isFactory) setOutput(w, p.id, (ctx.sliders[outKey] ?? (x.output ?? 1) * 100) / 100, (ctx.sliders[floorKey] ?? (x.floor ?? 0) * 100) / 100);
+            ctx.act(setStaff(w, p.id, ctx.sliders[key] ?? x.staff, (ctx.sliders[payKey] ?? x.pay * 100) / 100));
+          },
+        },
+        "Apply",
+      ),
       h("button", { class: "btn", onclick: () => ctx.act(bonus(w, p.id)) }, `Bonus · ${money(x.staff * wageRate(w) * 0.25)}`),
-      striking ? h("button", { class: "btn", onclick: () => ctx.act(settle(w, p.id)) }, `Settle · ${money(x.staff * wageRate(w) * 0.6)}`) : null,
+      striking
+        ? h(
+            "button",
+            {
+              class: "btn",
+              onclick: () => {
+                for (const k of [key, payKey, outKey, floorKey]) delete ctx.sliders[k];
+                ctx.act(settle(w, p.id));
+              },
+            },
+            `Settle · ${money(x.staff * wageRate(w) * 0.6)}`,
+          )
+        : null,
     ),
     h(
       "p",
@@ -145,10 +210,39 @@ export function businessSection(ctx: Ctx, p: Parcel): HTMLElement | null {
         ? h("button", { class: `btn small ${x.autoSell ? "on" : ""}`, onclick: () => ctx.act(setWorksFlags(w, p.id, { autoSell: !x.autoSell })) }, x.autoSell ? `✓ Auto-sell ${GOODS[def.out!].name.toLowerCase()}` : `Keep ${GOODS[def.out!].name.toLowerCase()} in stock`)
         : null,
     ),
+    isFactory && x.autoSell ? h("div", { class: "label" }, "Don't sell below (vs normal price)") : null,
+    isFactory && x.autoSell ? floorChips : null,
     def.type === "factory"
-      ? h("p", { class: "dim small" }, x.autoSell ? "Output goes to the best-paying houses each month." : "Output piles up in your depot: stock your own shops, or sell it on the Market tab when the price is right.")
+      ? h("p", { class: "dim small" }, x.autoSell ? "Output goes to the best-paying houses each month; anything they won't pay your floor for stays in your depot. Tap Apply to save." : "Output piles up in your depot: stock your own shops, or sell it on the Market tab when the price is right.")
       : h("p", { class: "dim small" }, "With your own stock, the shop uses what's in your depot (already paid for) before buying at market."),
-    h("button", { class: "btn ghost small", onclick: () => ctx.act(closeWorks(w, p.id)) }, `Close it (redundancy ${money(x.staff * wageRate(w))})`),
+    ctx.sliders[`close-${p.id}`]
+      ? h(
+          "div",
+          { class: "row wrap" },
+          h("button", { class: "btn danger small", onclick: () => ctx.act(closeWorks(w, p.id)) }, `Yes, close it for good · ${money(x.staff * wageRate(w))} redundancy`),
+          h(
+            "button",
+            {
+              class: "btn ghost small",
+              onclick: () => {
+                delete ctx.sliders[`close-${p.id}`];
+                ctx.rerender();
+              },
+            },
+            "Keep it",
+          ),
+        )
+      : h(
+          "button",
+          {
+            class: "btn ghost small",
+            onclick: () => {
+              ctx.sliders[`close-${p.id}`] = 1;
+              ctx.rerender();
+            },
+          },
+          `Close it… (redundancy ${money(x.staff * wageRate(w))})`,
+        ),
   );
 }
 
@@ -200,7 +294,7 @@ export function convertSection(ctx: Ctx, p: Parcel): HTMLElement | null {
   }
   return h(
     "details",
-    { class: "convert", open: sel !== undefined },
+    { class: "convert", open: sel !== undefined || ctx.sliders[`rz-${p.id}`] !== undefined || ctx.sliders[`rzs-${p.id}`] !== undefined || !!p.rezone },
     h("summary", {}, `Convert · ${ZONE_LABEL[p.zone]} zone · ${p.sqft.toLocaleString()} sq ft`),
     why ? h("p", { class: "note bad" }, why) : null,
     h(
@@ -221,6 +315,62 @@ export function convertSection(ctx: Ctx, p: Parcel): HTMLElement | null {
       ),
     ),
     ...body,
+    rezoneBox(ctx, p),
     h("p", { class: "dim small" }, `Zoning decides what's allowed: ${ZONE_LABEL[p.zone].toLowerCase()} land can't become ${p.zone === "ind" ? "shops or flats" : p.zone === "com" ? "factories or flats" : "shops or factories"}. Materials come from your depot; buy them on the Market tab.`),
+  );
+}
+
+/** Ask the planning committee to change a parcel's zone. */
+function rezoneBox(ctx: Ctx, p: Parcel): HTMLElement {
+  const { w } = ctx;
+  if (p.rezone) {
+    const left = p.rezone.until - w.month;
+    return h("p", { class: "note" }, `🏛 Before the planning committee: ${ZONE_LABEL[p.rezone.to].toLowerCase()}. Decision in ${left} month${left === 1 ? "" : "s"}, about ${Math.round(p.rezone.odds * 100)}% likely.`);
+  }
+  const why = rezoneBlocked(w, p);
+  const zones = (["res", "com", "ind"] as Zone[]).filter((z) => z !== p.zone);
+  const zKey = `rz-${p.id}`;
+  const sKey = `rzs-${p.id}`;
+  const to = zones[ctx.sliders[zKey] ?? 0]!;
+  const sweet = !!ctx.sliders[sKey];
+  const fee = rezoneFee(w, p) + (sweet ? sweetenerFee(w) : 0);
+  return h(
+    "div",
+    { class: "rezone" },
+    h("div", { class: "label" }, "Rezone through the council"),
+    h(
+      "div",
+      { class: "chips" },
+      ...zones.map((z, i) =>
+        h(
+          "button",
+          {
+            class: `chip ${to === z ? "on" : ""}`,
+            onclick: () => {
+              ctx.sliders[zKey] = i;
+              ctx.rerender();
+            },
+          },
+          ZONE_LABEL[z],
+        ),
+      ),
+      h(
+        "button",
+        {
+          class: `chip ${sweet ? "on" : ""}`,
+          onclick: () => {
+            ctx.sliders[sKey] = sweet ? 0 : 1;
+            ctx.rerender();
+          },
+        },
+        sweet ? "✓ Envelope for the chair" : "Envelope for the chair?",
+      ),
+    ),
+    h(
+      "p",
+      { class: "dim small" },
+      `${Math.round(rezoneOdds(w, p, to, sweet) * 100)}% chance · decided in 2 months · fee ${exact(fee)}${sweet ? " · +12 Heat, and envelopes leave evidence" : ""}. Your approval helps, Heat hurts, and neighbours hate new factories.`,
+    ),
+    h("button", { class: "btn", disabled: !!why, onclick: () => ctx.act(applyRezone(w, p.id, to, sweet)) }, why ?? `Apply to rezone ${ZONE_LABEL[to].toLowerCase()}`),
   );
 }

@@ -313,6 +313,7 @@ function chart(def: StatDef): HTMLElement {
   if (hi - lo < Math.abs(hi) * 0.02 + 1e-6) {
     lo -= Math.abs(lo) * 0.05 + 1;
     hi += Math.abs(hi) * 0.05 + 1;
+    if (Math.min(...vals) >= 0) lo = Math.max(0, lo);
   }
   const span = hi - lo;
   const x = (i: number) => (i / (vals.length - 1)) * W;

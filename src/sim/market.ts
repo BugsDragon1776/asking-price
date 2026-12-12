@@ -29,6 +29,12 @@ export interface GoodDef {
   made?: Partial<Record<Good, number>>;
 }
 
+/** "box" → "boxes", "crate" → "crates". */
+export function units(g: Good, n = 2): string {
+  const u = GOODS[g].unit;
+  return n === 1 ? u : /(x|s|ch|sh)$/.test(u) ? `${u}es` : `${u}s`;
+}
+
 export const GOODS: Record<Good, GoodDef> = {
   timber: { id: "timber", name: "Timber", unit: "pallet", base: 120, weight: 3, spoil: 0, winter: 0.8, build: true },
   bricks: { id: "bricks", name: "Bricks", unit: "pallet", base: 90, weight: 4, spoil: 0, winter: 0.7, build: true },
@@ -273,7 +279,7 @@ export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: num
   if (q <= 0) return { ok: false, msg: "Pick an amount." };
   if (q > sg.stock * 0.9) return { ok: false, msg: `${s.name} only has ${Math.floor(sg.stock * 0.9)} to sell.` };
   const room = storageCap(w, c) - storageUsed(c);
-  if (!direct && q * GOODS[g].weight > room) return { ok: false, msg: `No room: you can store ${Math.floor(room / GOODS[g].weight)} more ${GOODS[g].unit}s. Own more land for more space.` };
+  if (!direct && q * GOODS[g].weight > room) return { ok: false, msg: `No room: you can store ${Math.floor(room / GOODS[g].weight)} more ${units(g)}. Own more land for more space.` };
   const cost = quoteBuy(w, s, g, q) + haul(w, g, siteDist(w, c, s), q);
   if (c.cash < cost) return { ok: false, msg: `That's ${$(cost)} delivered. You have ${$(c.cash)}.` };
   spend(c, cost);
@@ -283,7 +289,7 @@ export function buyGoods(w: World, by: string, siteId: number, g: Good, qty: num
   inv.cost = (inv.cost * inv.qty + cost) / (inv.qty + q);
   inv.qty += q;
   if (!direct && sg.bought > sg.target * 0.5 && by === YOU) say(w, "Gutter Press", `Mystery buyer empties ${s.name}. Staff 'baffled, delighted'.`, "info");
-  return { ok: true, msg: `Bought ${q} ${GOODS[g].unit}s of ${GOODS[g].name.toLowerCase()} for ${$(cost)} delivered (${$(cost / q)} each).` };
+  return { ok: true, msg: `Bought ${q} ${units(g)} of ${GOODS[g].name.toLowerCase()} for ${$(cost)} delivered (${$(cost / q)} each).` };
 }
 
 export function sellGoods(w: World, by: string, siteId: number, g: Good, qty: number, _direct = false): TradeResult {
@@ -302,7 +308,7 @@ export function sellGoods(w: World, by: string, siteId: number, g: Good, qty: nu
   const profit = proceeds - inv!.cost * q;
   inv!.qty -= q;
   if (inv!.qty <= 0) delete c.inventory[g];
-  return { ok: true, msg: `Sold ${q} ${GOODS[g].unit}s for ${$(proceeds)} after hauling: ${profit >= 0 ? "profit" : "loss"} ${$(Math.abs(profit))}.` };
+  return { ok: true, msg: `Sold ${q} ${units(g)} for ${$(proceeds)} after hauling: ${profit >= 0 ? "profit" : "loss"} ${$(Math.abs(profit))}.` };
 }
 
 // ---------------------------------------------------------------- shops
@@ -407,7 +413,7 @@ export function marketTick(w: World): void {
     let fee = 0;
     for (const [g, v] of Object.entries(c.inventory) as [Good, { qty: number; cost: number }][]) {
       const lost = Math.floor(v.qty * GOODS[g].spoil);
-      if (lost > 0 && id === YOU && lost >= 5) emit(w, "tenant", `${lost} ${GOODS[g].unit}s of your ${GOODS[g].name.toLowerCase()} spoiled.`, false);
+      if (lost > 0 && id === YOU && lost >= 5) emit(w, "tenant", `${lost} ${units(g)} of your ${GOODS[g].name.toLowerCase()} spoiled.`, false);
       v.qty -= lost;
       fee += v.qty * v.cost * 0.004;
       if (v.qty <= 0) delete c.inventory[g];

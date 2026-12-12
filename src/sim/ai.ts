@@ -1,4 +1,5 @@
 // Rival AI. Every rival runs this same brain; its Persona decides how.
+import { BIZ, FACTORIES, buyoutCost } from "./industry";
 // Rivals use the same moves as the player: buying, standing offers,
 // lobbying and the scheme list.
 
@@ -62,6 +63,7 @@ function aim(w: World, me: Company, id: SchemeId, victim: Company): Target | nul
   if (s.on === "shop") cands = shopsOf(w, victim.id);
   else if (s.on === "rented") cands = w.parcels.filter((p) => p.owner === victim.id && p.tenant?.op === LOCALS);
   else cands = w.parcels.filter((p) => p.owner === victim.id || p.tenant?.op === victim.id);
+  if (id === "agitator") cands = cands.filter((p) => p.works);
   for (const p of cands) if (!blocked(w, me.id, id, { parcel: p.id })) return { parcel: p.id };
   return null;
 }
@@ -137,6 +139,30 @@ function bargains(w: World, me: Company): void {
   sell(w, deal, me.id, price, "buy");
   if (from === YOU) emit(w, "listing", `${me.short} bought your ${deal.code} for $${Math.round(price).toLocaleString()}.`, false, deal.id);
   say(w, "The Lienhaven Ledger", `${me.name} snaps up ${deal.code}`, from === YOU ? "info" : "bad");
+}
+
+/** Now and then a rival opens a factory on an industrial unit: buys one if it must. */
+function industry(w: World, me: Company): void {
+  const ai = me.ai!;
+  const mine = w.parcels.filter((p) => p.tenant?.op === me.id && p.works).length;
+  if (mine >= 2 || !chance(w.rng, ai.industrial * 0.04)) return;
+  const kind = FACTORIES[Math.floor(next(w.rng) * FACTORIES.length)]!;
+  const def = BIZ[kind];
+  const site = w.parcels
+    .filter((p) => p.zone === "ind" && !p.works && !p.build && p.sqft >= def.minSqft && p.frozenUntil <= w.month && (p.owner === me.id || p.owner === LOCALS))
+    .sort((a, b) => (a.owner === me.id ? -1 : 0) - (b.owner === me.id ? -1 : 0) || a.sqft - b.sqft)[0];
+  if (!site) return;
+  const land = site.owner === me.id ? 0 : Math.round(value(w, site) * 1.1);
+  const fit = def.cash * w.priceLevel * 1.4 + buyoutCost(site);
+  const cushion = burnBase(w, me) * ai.cushion;
+  if (me.cash - cushion < land + fit) return;
+  if (land) sell(w, site, me.id, land, "buy");
+  spend(me, fit);
+  site.tenant = null;
+  site.works = undefined;
+  site.boardedUntil = w.month + def.months;
+  site.build = { until: w.month + def.months, to: kind, cost: fit };
+  say(w, "The Lienhaven Ledger", `${me.name} to open ${def.name.toLowerCase()} at ${site.code}: 'jobs, jobs, jobs'`, "info");
 }
 
 /** Standing offers on rivals who look shaky. */
@@ -240,6 +266,7 @@ export function aiTurn(w: World, id: CompanyId): void {
   if (me.status === "healthy") {
     bargains(w, me);
     vulture(w, me);
+    industry(w, me);
   }
   attack(w, me);
 }

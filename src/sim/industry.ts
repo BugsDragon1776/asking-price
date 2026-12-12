@@ -7,8 +7,8 @@
 // Also here: conversions (change what a parcel is used for, within its
 // zone, paying in cash and building materials) and standing deliveries.
 
-import { clamp, label, potentialRevenue, revenueMod, approvalMult, spend, wageIndex } from "./economy";
-import { GOODS, ask, bid, buyGoods, haul, quotes, sellGoods, siteDist, storageCap, storageUsed, type Good } from "./market";
+import { clamp, label, potentialRevenue, revenueMod, approvalMult, spend, value as valueOf, wageIndex } from "./economy";
+import { GOODS, ask, bid, buyGoods, haul, price, quotes, sellGoods, siteDist, units, storageCap, storageUsed, type Good } from "./market";
 import { emit, say } from "./news";
 import { chance, next } from "./rng";
 import { LOCALS, YOU, type BizKind, type Company, type Order, type Parcel, type Use, type Works, type World, type Zone } from "./types";
@@ -107,8 +107,13 @@ export function staffEff(staff: number, rec: number): number {
   return r < 1 ? Math.pow(r, 0.7) : 1 + 0.12 * (1 - 1 / r);
 }
 
+/** Crew needed at the chosen output level. */
+export function crewNeed(p: Parcel, x: Pick<Works, "kind" | "output">): number {
+  return Math.max(1, Math.round(recStaff(p, x.kind) * (x.output ?? 1)));
+}
+
 export function moraleTarget(w: World, p: Parcel, x: Works): number {
-  const r = x.staff / recStaff(p, x.kind);
+  const r = x.staff / crewNeed(p, x);
   const overwork = Math.max(0, 1 - r) * 95;
   const unrest = (w.unrest[BIZ[x.kind].trade] ?? 0) * 0.25;
   return clamp(62 + (x.pay - 1) * 70 - overwork - unrest, 0, 100);
@@ -149,17 +154,23 @@ export function worksTick(w: World): void {
   }
   for (const p of w.parcels) {
     const x = p.works;
-    if (!x || !p.tenant) continue;
+    if (!x) continue;
+    if (!p.tenant) {
+      // The operator left (evicted, priced out, gone bust): the plant stands idle.
+      p.works = undefined;
+      continue;
+    }
     const c = opCompany(w, p);
     const def = BIZ[x.kind];
-    // AI and local operators run it by the book.
-    if (!c || c.id !== YOU) {
-      const rec = recStaff(p, x.kind);
-      x.staff = rec;
-      x.pay = Math.max(x.pay, c ? 1 : 0.95);
+    staffFor(w, p, x);
+    // The vote happens before the month's work: a walkout means nothing gets made.
+    if (x.strikeUntil <= w.month) {
+      x.morale += (moraleTarget(w, p, x) - x.morale) * 0.25;
+      x.unrest = x.morale >= 50 ? 0 : x.morale >= 40 ? 1 : x.morale >= 30 ? 2 : 3;
+      if (x.unrest === 3 && chance(w.rng, 0.45)) strike(w, p, x, null);
     }
     const striking = x.strikeUntil > w.month;
-    const rec = recStaff(p, x.kind);
+    const rec = crewNeed(p, x);
     const eff = striking ? 0 : staffEff(x.staff, rec) * (x.unrest === 1 ? 0.95 : x.unrest >= 2 ? 0.88 : 1);
     // On strike nobody is paid, but the plant still costs money to keep idle.
     const wages = striking ? x.staff * wageRate(w) * 0.45 : worksWages(w, x);
@@ -183,17 +194,32 @@ export function worksTick(w: World): void {
       acc.wages += wages;
       acc.supplies += supplies;
     }
-    // Morale and unrest.
-    if (!striking) {
-      x.morale += (moraleTarget(w, p, x) - x.morale) * 0.25;
-      x.unrest = x.morale >= 50 ? 0 : x.morale >= 40 ? 1 : x.morale >= 30 ? 2 : 3;
-      if (x.unrest === 3 && chance(w.rng, 0.45)) strike(w, p, x, null);
-    } else if (x.strikeUntil === w.month + 1) {
+    if (striking && x.strikeUntil === w.month + 1) {
       x.morale = Math.max(x.morale, 48);
     }
     x.hist.push({ month: w.month, made: Math.round(made), sales: Math.round(sales), supplies: Math.round(supplies), wages: Math.round(wages), profit: Math.round(sales - supplies - wages), morale: Math.round(x.morale), staff: x.staff, strike: striking });
     if (x.hist.length > 36) x.hist.shift();
   }
+}
+
+/** Rivals staff a works the way their boss is wired; locals keep the pay they set. You choose. */
+export function staffFor(w: World, p: Parcel, x: Works): void {
+  const c = opCompany(w, p);
+  if (c?.id === YOU) return;
+  if (c) {
+    const thrift = c.ai?.thrift ?? 0.3;
+    x.staff = Math.max(1, Math.round(crewNeed(p, x) * (1 - 0.22 * thrift)));
+    x.pay = 1 - 0.14 * thrift;
+    x.autoBuy = true;
+    x.autoSell = true;
+  } else x.staff = crewNeed(p, x);
+}
+
+/** Set a works' morale to where it's heading anyway (new games start settled). */
+export function settleMorale(w: World, p: Parcel, x: Works): void {
+  staffFor(w, p, x);
+  x.morale = moraleTarget(w, p, x);
+  x.unrest = x.morale >= 50 ? 0 : x.morale >= 40 ? 1 : x.morale >= 30 ? 2 : 3;
 }
 
 /** Shops sell what the public wants: input prices push their sales down. */
@@ -226,15 +252,19 @@ function shopSupplies(w: World, x: Works, c: Company | undefined, sales: number)
 function runFactory(w: World, p: Parcel, x: Works, c: Company | undefined, eff: number): { sales: number; supplies: number; made: number } {
   const def = BIZ[x.kind];
   const out = def.out!;
-  let can = (def.rate! * p.sqft) / 10000 * eff;
+  let can = ((def.rate! * p.sqft) / 10000) * (x.output ?? 1) * eff;
   let supplies = 0;
-  // Inputs: from stock, then buy what's missing if allowed.
+  if (!c || c.id !== YOU) {
+    // Rivals and locals buy on trade credit at market prices. A cornered input
+    // throttles them: the stuff simply isn't there to buy.
+    for (const [g, per] of Object.entries(def.recipe) as [Good, number][]) can *= clamp((1.25 / Math.max(1e-6, w.priceIndex[g] ?? 1)) ** 2, 0.2, 1) ** (per > 0.1 ? 1 : 0.3);
+    for (const [g, per] of Object.entries(def.recipe) as [Good, number][]) supplies += can * per * GOODS[g].base * w.priceLevel * (w.priceIndex[g] ?? 1) * 1.08;
+    pushOutput(w, out, can);
+    return { sales: can * GOODS[out].base * w.priceLevel * (w.priceIndex[out] ?? 1) * 0.86, supplies, made: Math.round(can) };
+  }
+  // Yours: inputs from stock, then buy what's missing if allowed.
   for (const [g, per] of Object.entries(def.recipe) as [Good, number][]) {
     const need = can * per;
-    if (!c) {
-      supplies += need * GOODS[g].base * w.priceLevel * (w.priceIndex[g] ?? 1);
-      continue;
-    }
     let have = c.inventory[g]?.qty ?? 0;
     if (have < need && x.autoBuy) {
       const qs = quotes(w, c, g).sort((a, b) => a.delivered - b.delivered);
@@ -257,11 +287,6 @@ function runFactory(w: World, p: Parcel, x: Works, c: Company | undefined, eff: 
     }
     can = Math.min(can, have / per);
   }
-  if (!c) {
-    // Locals: output goes straight to the trade.
-    pushOutput(w, out, can);
-    return { sales: can * GOODS[out].base * w.priceLevel * (w.priceIndex[out] ?? 1) * 0.86, supplies, made: can };
-  }
   let inputCost = 0;
   for (const [g, per] of Object.entries(def.recipe) as [Good, number][]) {
     const inv = c.inventory[g];
@@ -283,6 +308,7 @@ function runFactory(w: World, p: Parcel, x: Works, c: Company | undefined, eff: 
       let left = made;
       for (const q of qs) {
         if (left <= 0) break;
+        if (x.floor && priceLevelAt(w, q.site.goods[out]!.base, out, q.site.goods[out]!.stock, q.site) < x.floor) continue;
         const take = Math.min(left, Math.max(1, Math.floor(q.target * 0.22)));
         const before = c.cash;
         const beforeOther = c.pendingOther;
@@ -297,6 +323,11 @@ function runFactory(w: World, p: Parcel, x: Works, c: Company | undefined, eff: 
     }
   }
   return { sales, supplies, made };
+}
+
+/** A house's price for a good against its own normal (1 = normal). */
+export function priceLevelAt(w: World, siteBase: number, g: Good, stock: number, s: Parameters<typeof price>[1]): number {
+  return price(w, s, g, stock) / (GOODS[g].base * siteBase * w.priceLevel);
 }
 
 function pushOutput(w: World, g: Good, q: number): void {
@@ -454,7 +485,7 @@ export function buildTick(w: World): void {
       const c = w.companies[p.owner];
       const short = c?.short ?? "Local";
       p.tenant = { op: p.owner, name: `${p.owner === YOU ? "Your" : short} ${biz.title}`, scale: 1 };
-      if (p.owner === YOU) p.tenant.name = `${c?.name.split(" ")[0] ?? "Your"} ${biz.title}`;
+      if (p.owner === YOU) p.tenant.name = `${biz.title} ${p.code}`;
       p.works = newWorks(biz.id, recStaff(p, biz.id));
       p.rent = 0;
       if (p.owner === YOU) emit(w, "tenant", `Your ${biz.name.toLowerCase()} at ${p.code} is open. ${recStaff(p, biz.id)} staff hired at the going rate.`, true, p.id);
@@ -513,7 +544,9 @@ export function settle(w: World, id: number): ActResult {
   x.strikeUntil = w.month;
   x.morale = 58;
   x.unrest = 0;
-  return { ok: true, msg: `Settled: back pay ${$(cost)} and pay up to ${Math.round(x.pay * 100)}%. The crew is back Monday.` };
+  const need = crewNeed(p, x);
+  const short = x.staff < need ? ` But you're running ${x.staff} of ${need} needed: hire up or they'll be back out within months.` : "";
+  return { ok: true, msg: `Settled: back pay ${$(cost)} and pay up to ${Math.round(x.pay * 100)}%. The crew is back Monday.${short}` };
 }
 
 /** Close a business you run: staff laid off, the unit stands empty. */
@@ -543,7 +576,7 @@ export function transferWorks(p: Parcel, seller: string, buyer: string): void {
 export function addOrder(w: World, o: Omit<Order, "id" | "by" | "active" | "last">): ActResult {
   if (o.qty <= 0) return { ok: false, msg: "Pick an amount." };
   w.orders.push({ ...o, id: w.nextId++, by: YOU, active: true, last: "Starts at month end." });
-  return { ok: true, msg: `Standing ${o.kind === "buy" ? "purchase" : "sale"} set: ${o.qty} ${GOODS[o.good as Good].unit}s a month.` };
+  return { ok: true, msg: `Standing ${o.kind === "buy" ? "purchase" : "sale"} set: ${o.qty} ${units(o.good as Good, o.qty)} a month.` };
 }
 
 export function removeOrder(w: World, id: number): ActResult {
@@ -590,3 +623,94 @@ export function ordersTick(w: World): void {
   }
 }
 
+
+// ---------------------------------------------------------------- output & selling
+
+export function setOutput(w: World, id: number, output: number, floor: number): ActResult {
+  const p = w.parcels[id];
+  const x = p?.works;
+  if (!p || !x || p.tenant?.op !== YOU) return { ok: false, msg: "Not yours to run." };
+  x.output = clamp(output, 0.4, 1);
+  x.floor = clamp(floor, 0, 1.5);
+  return { ok: true, msg: `Running at ${Math.round(x.output * 100)}%: ${crewNeed(p, x)} staff needed. ${x.floor ? `Won't sell below ${Math.round(x.floor * 100)}% of normal.` : "Sells at any price."}` };
+}
+
+// ---------------------------------------------------------------- operators set up at the start
+
+/** Give a parcel a running works, operated by `op` (a company id or locals). */
+export function openWorks(p: Parcel, kind: BizKind, op: string, name: string, pay: number): void {
+  const def = BIZ[kind];
+  p.use = def.use;
+  p.tenant = { op, name, scale: 1 };
+  p.rent = op === p.owner ? 0 : p.rent;
+  p.works = newWorks(kind, recStaff(p, kind));
+  p.works.pay = pay;
+  p.works.morale = clamp(62 + (pay - 1) * 70, 30, 80);
+}
+
+// ---------------------------------------------------------------- rezoning
+
+export const REZONE_MONTHS = 2;
+
+export function rezoneFee(w: World, p: Parcel): number {
+  return Math.round(Math.max(8000 * w.priceLevel, valueOf(w, p) * 0.04) / 500) * 500;
+}
+
+export function sweetenerFee(w: World): number {
+  return Math.round((15000 * w.priceLevel) / 500) * 500;
+}
+
+/** Chance the council says yes. Your standing and Heat matter; NIMBYs hate new factories. */
+export function rezoneOdds(w: World, p: Parcel, to: Zone, sweet: boolean): number {
+  const you = w.companies[YOU]!;
+  let o = 0.5 + (you.approval - 50) / 150 - you.heat / 250;
+  if (to === "ind") o -= 0.2;
+  if (p.zone === "ind" && to === "res") o += 0.1;
+  if (sweet) o += 0.25;
+  return clamp(o, 0.05, 0.92);
+}
+
+export function rezoneBlocked(w: World, p: Parcel): string | null {
+  if (p.owner !== YOU) return "You need to own it.";
+  if (p.prime) return "The council won't touch a listed building.";
+  if (p.rezone) return "Already before the council.";
+  if (p.build && p.build.until > w.month) return "Wait for the builders to finish.";
+  if (p.works) return "Close the business first.";
+  return null;
+}
+
+export function applyRezone(w: World, id: number, to: Zone, sweet: boolean): ActResult {
+  const p = w.parcels[id];
+  if (!p) return { ok: false, msg: "No such parcel." };
+  const why = rezoneBlocked(w, p);
+  if (why) return { ok: false, msg: why };
+  if (to === p.zone) return { ok: false, msg: `It's already ${ZONE_LABEL[to].toLowerCase()}.` };
+  const c = w.companies[YOU]!;
+  const fee = rezoneFee(w, p) + (sweet ? sweetenerFee(w) : 0);
+  if (c.cash < fee) return { ok: false, msg: `The application costs ${$(fee)}. You have ${$(c.cash)}.` };
+  const odds = rezoneOdds(w, p, to, sweet);
+  spend(c, fee);
+  if (sweet) {
+    c.heat = Math.min(100, c.heat + 12);
+    if (chance(w.rng, 0.3)) c.evidence.push({ scheme: "sweetener", month: w.month, against: YOU });
+  }
+  p.rezone = { to, until: w.month + REZONE_MONTHS, odds, sweet };
+  return { ok: true, msg: `Application filed: ${p.code} to ${ZONE_LABEL[to].toLowerCase()}. The planning committee sits in ${REZONE_MONTHS} months. ${Math.round(odds * 100)}% by your reckoning.` };
+}
+
+/** The planning committee rules on applications whose time is up. */
+export function rezoneTick(w: World): void {
+  for (const p of w.parcels) {
+    const r = p.rezone;
+    if (!r || r.until > w.month) continue;
+    p.rezone = undefined;
+    if (chance(w.rng, r.odds)) {
+      p.zone = r.to;
+      emit(w, "tenant", `Planning approved: ${p.code} is now ${ZONE_LABEL[r.to].toLowerCase()}. Convert it from the parcel card.`, true, p.id);
+      say(w, "The Lienhaven Ledger", `Committee waves through rezoning at ${p.code}${r.sweet ? " after 'a very productive lunch'" : ""}`, "info");
+    } else {
+      emit(w, "tenant", `Planning refused for ${p.code}. 'Out of character with the area.' The fee is gone.`, true, p.id);
+      if (r.to === "ind") say(w, "Gutter Press", `Residents cheer as factory plan at ${p.code} is binned`, "info");
+    }
+  }
+}

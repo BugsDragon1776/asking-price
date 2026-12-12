@@ -315,3 +315,13 @@ details.tricks summary { font-weight: 700; cursor: pointer; color: var(--ash); }
 .tab.expand { flex: 0 0 44px; font-size: 16px; color: var(--gold); }
 .tab.expand.on { background: var(--panel2); color: var(--gold); }
 body.sheet-full .mapwrap, body.sheet-full .ticker, body.sheet-full .banners { display: none; }
+
+.plist.own li.warn em { color: var(--down); }
+.plist.own li.warn span { color: #e08a3c; }
+
+/* QA pass: bigger thumbs, clearer warnings */
+.warn-t { color: #e08a3c; }
+.top .row2 > [data-stat], .top .own-chip { padding: 6px 2px; margin: -6px 0; }
+.chip { height: 30px; padding: 2px 12px; }
+.convert summary, .tricks summary { padding: 8px 0; }
+.btn.danger { border-color: var(--down); color: var(--down); }

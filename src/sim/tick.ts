@@ -9,7 +9,7 @@ import { chance, pick, range } from "./rng";
 import { heatTick } from "./schemes";
 import { marketTick } from "./market";
 import { recordHistory } from "./history";
-import { buildTick, ordersTick, worksTick } from "./industry";
+import { buildTick, ordersTick, worksTick, rezoneTick } from "./industry";
 import { personName, rollTrait, tenantTick } from "./tenants";
 import { LOCALS, YOU, type Company, type Parcel, type Status, type World } from "./types";
 import { dateLabel } from "./world";
@@ -43,6 +43,7 @@ export function closeMonth(w: World): void {
 
   marketTick(w);
   buildTick(w);
+  rezoneTick(w);
   worksTick(w);
   ordersTick(w);
   leases(w);
@@ -59,6 +60,8 @@ export function closeMonth(w: World): void {
   market(w);
   heatTick(w);
   council(w);
+  // No orphaned plant: a works needs someone running it.
+  for (const p of w.parcels) if (p.works && !p.tenant) p.works = undefined;
   recordHistory(w);
   checkOutcome(w);
   if (w.month % 3 === 0 && !w.outcome) emit(w, "report", `Quarter closed: ${dateLabel(w.month - 1)}`, true);

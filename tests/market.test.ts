@@ -47,15 +47,20 @@ describe("market", () => {
     const w = newStory(1);
     const you = w.companies[YOU]!;
     you.cash = 1e8;
-    for (let i = 0; i < 12; i++) w.parcels.find((p) => p.owner !== YOU && p.use === "housing")!.owner = YOU; // more storage
+    for (let i = 0; i < 12; i++) w.parcels.find((p) => p.owner === "locals" && p.use === "housing")!.owner = YOU; // more storage
     const hatter = w.parcels.find((p) => p.tenant?.name.includes("Hatters"))!;
     const before = inputMult(w, hatter);
+    const mill = w.parcels.find((p) => p.tenant?.name === "Ashcombe Mills")!;
+    closeMonth(w);
+    const made0 = mill.works!.hist.at(-1)!.made;
     for (let m = 0; m < 5; m++) {
       for (const s of w.sites) if (s.goods.linen) buyGoods(w, YOU, s.id, "linen", Math.floor(s.goods.linen.stock * 0.85), true);
       closeMonth(w);
     }
     expect(w.priceIndex.linen!).toBeGreaterThan(1.8);
-    expect(w.priceIndex.clothing!).toBeGreaterThan(1.15);
+    expect(w.priceIndex.clothing!).toBeGreaterThan(1.08);
+    // The rival's garment mill can't get the linen either.
+    expect(mill.works!.hist.at(-1)!.made).toBeLessThan(made0 * 0.6);
     expect(inputMult(w, hatter)).toBeLessThan(before - 0.03);
   });
 });

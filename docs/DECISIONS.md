@@ -52,3 +52,13 @@ Dirty tricks → rivals → districts → building → art and polish → balanc
 - **Standing deliveries.** "Buy/sell N every month" at a supply house. A delivery skips a month if the price moves 25% against you. Vans and trucks drive each route on the map.
 - **Ambience.** Cars, vans, buses and pedestrians drive and walk on the roads. A strike puts a picket line with a brazier outside the factory. Scaffolding goes up during conversions, and a teal flag marks each roof you own. A "★ Mine" map view fades out everything that isn't yours.
 - **Saves reset** (save version 4), because the save format changed.
+
+## December 2026 QA and deepening sprint
+
+- **Rivals and locals run factories.** Before this, only the player ran a works, so a strike had nothing to spread to. Story mode now has Ashcombe Mills, the heir's family garment mill, run stingily with a shaky crew. That makes the hero moment possible: your strike spreads to his mill.
+- **Persona traits `thrift` and `industrial`.** Stingy bosses run small crews on low pay. Industrial bosses open factories.
+- **Trade credit for the AI.** Rivals' works buy supplies on account. Before this, a rival short on cash couldn't buy inputs, its output went to zero while wages kept running, and it defaulted. A cornered input still throttles their output.
+- **Output level and sell floor for your factories.** Full output flooded the market, so the recommended crew was the wrong choice. Now you choose how much to make and the lowest price you'll sell at.
+- **Union organiser trick.** It lets the player, and dirty rivals, aim at a crew directly.
+- **Rezoning goes through the planning committee:** a fee, odds and an optional envelope. Zones were fixed; now changing one is a political cost rather than a free action.
+- **Fuzz testing:** a chaos bot plays 18 full games pressing random buttons. Every number must stay finite, stock can't go negative, works have to sit in the right zone, and saves must round-trip exactly. It found a works left running with no operator after an inspector evicted a local works.

@@ -2,7 +2,7 @@
 // returns a short result the UI can show. All actions are deterministic.
 
 import { BILLS } from "./bills";
-import { creditLimit, label, sell, spend, value } from "./economy";
+import { BUY_DUTY, creditLimit, label, sell, spend, value } from "./economy";
 import { emit, say } from "./news";
 import { runScheme, type Target } from "./schemes";
 import { resolve } from "./tenants";
@@ -34,7 +34,7 @@ export function buyAtAsk(w: World, id: number): Result {
   const p = w.parcels[id];
   if (!p || p.ask === null) return fail("That parcel isn't for sale.");
   if (p.owner === YOU) return fail("You already own it.");
-  if (you(w).cash < p.ask) return fail(`You need ${$(p.ask)} in cash. Borrow against your land?`);
+  if (you(w).cash < p.ask * (1 + BUY_DUTY)) return fail(`You need ${$(p.ask * (1 + BUY_DUTY))} in cash, stamp duty included. Borrow against your land?`);
   const price = p.ask;
   const from = p.owner;
   sell(w, p, YOU, price, "buy");

@@ -207,7 +207,7 @@ function goodDetail(ctx: Ctx, g: Good): HTMLElement {
     h(
       "p",
       { class: "dim small" },
-      `${shops.length} shop${shops.length === 1 ? "" : "s"} in town use it${rivalShops.length ? `, ${rivalShops.length} run by rivals` : ""}. ` +
+      `${shops.length} shop${shops.length === 1 ? " in town uses" : "s in town use"} it${rivalShops.length ? `, ${rivalShops.length} run by rivals` : ""}. ` +
         (have ? `You hold ${have.qty} (avg cost ${money(have.cost)}). ` : "") +
         `Room for ${room} more.${def.spoil >= 0.05 ? ` Spoils ${Math.round(def.spoil * 100)}% a month in storage.` : ""}`,
     ),

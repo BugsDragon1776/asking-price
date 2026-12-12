@@ -164,6 +164,10 @@ export function creditLimit(w: World, id: CompanyId): number {
  * Transfer a parcel at `price`. Records the sale as a comparable and
  * ripples the premium through the district.
  */
+/** Agent's fee on every sale, and stamp duty on every purchase. Flipping has a cost. */
+export const SELL_FEE = 0.03;
+export const BUY_DUTY = 0.015;
+
 export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: string): void {
   const v = value(w, p);
   const seller = p.owner;
@@ -173,9 +177,10 @@ export function sell(w: World, p: Parcel, buyer: OwnerId, price: number, how: st
     const pv = portfolioValue(w, seller);
     const payoff = pv > 0 ? Math.min(c.debt, (c.debt * v) / pv) : 0;
     c.debt -= payoff;
-    c.cash += price - payoff;
+    // The agent takes their cut.
+    c.cash += price * (1 - SELL_FEE) - payoff;
   }
-  if (buyer !== LOCALS) w.companies[buyer]!.cash -= price;
+  if (buyer !== LOCALS) w.companies[buyer]!.cash -= price * (1 + BUY_DUTY);
 
   if (p.works && p.tenant?.op === seller) {
     p.tenant.op = buyer;

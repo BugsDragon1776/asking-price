@@ -34,6 +34,10 @@ export interface Persona {
   lifestyle: boolean;
   /** 0-1: appetite for standing offers on distressed rivals. */
   vulture: number;
+  /** 0-1: how stingy it runs a works: fewer staff, lower pay, shakier crews. */
+  thrift: number;
+  /** 0-1: appetite for opening factories. */
+  industrial: number;
   /** 0-1: how hard it lobbies. */
   lobbyist: number;
   /** Favourite schemes, most preferred first. */
@@ -99,6 +103,8 @@ export interface Parcel {
   guardUntil?: number;
   /** A business run with staff: your factories and shops. */
   works?: Works;
+  /** A rezoning application before the council. */
+  rezone?: { to: Zone; until: number; odds: number; sweet: boolean };
   /** Under conversion until this month. */
   build?: { until: number; to: string; cost: number };
   /** Value of the fit-out (machinery, shopfront), added to land value. */
@@ -137,6 +143,10 @@ export interface Works {
   autoSell: boolean;
   /** Shops: use your own stock of supplies first (at what you paid). */
   ownStock: boolean;
+  /** Share of full capacity to run at (0.4-1). The crew needed scales with it. */
+  output?: number;
+  /** Auto-sell only where the price is at least this share of normal (0 = sell anywhere). */
+  floor?: number;
   hist: WorksMonth[];
 }
 
@@ -176,7 +186,7 @@ export interface MonthLedger {
   debt?: number;
 }
 
-export type SchemeId = "smear" | "mould" | "lawsuit" | "rumour" | "inspector" | "poach" | "intel" | "sweetener";
+export type SchemeId = "smear" | "mould" | "lawsuit" | "rumour" | "inspector" | "poach" | "intel" | "sweetener" | "agitator";
 
 export interface Evidence {
   scheme: SchemeId;

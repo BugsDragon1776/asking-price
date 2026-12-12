@@ -55,13 +55,19 @@ The price at each supply house is `base × house × clamp((target / stock)^0.55,
 | Bakery plant | Bread (tray) | flour 0.5, fuel 0.05 | 9,000 | 0.25 | $45k + bricks, steel, concrete · 2 mo |
 | Furniture works | Furniture (piece) | timber 0.7, steel 0.05, linen 0.25 | 15,000 | 0.25 | $50k + timber, steel, concrete · 3 mo |
 
-At full crew on the largest unit, a works makes roughly +$1–7k a month. That's tuned to sit beside rent, not to replace it.
+At full crew on the largest unit, a works makes roughly +$1–7k a month. That's tuned to sit beside rent, not to replace it. Full output floods a small market and drags your own price down, so you can set an **output level** (40–100%; the crew you need scales with it) and a **sell floor** (output won't auto-sell below that share of normal price).
+
+**Who runs the other factories.** In story mode, Ashcombe runs the family garment mill, **Ashcombe Mills**, and a local bakery plant runs on the estate. Each sandbox rival has an *industrial* trait that sets how keen it is to open factories (it buys or converts estate units over time), and a *thrift* trait that sets how stingy it is with crew and pay. A stingy boss has a shaky crew, which is easy to tip into a sympathy strike. Rivals and locals buy supplies on trade credit, but a cornered input throttles their output: at about twice the normal price they make roughly half as much.
 
 ### Staff, morale, strikes
 - Morale drifts toward `62 + (pay − 1)×70 − overwork×95 − trade unrest×0.25`.
 - Below 50 the crew grumbles, below 40 it holds a meeting, and below 30 it votes. A vote passes 45% of the time each month.
 - A strike lasts 2–4 months. Wages are still paid at 45% and nothing is made. It spreads through the same trade to any works with morale under 52 (55% chance each) and knocks back stock at the supply houses that sell that good.
 - You can settle a strike for 0.6× a month's wages, or pay a bonus of 0.25× to raise morale.
+- **Union organiser** (a tier-2 trick, $9k, +9 heat): rival crew morale −22. A crew already near a vote has a 50% chance to walk out on the spot. The Fixer and the Brand use it on you too.
+
+### Zoning and rezoning
+Apply through the planning committee from a parcel's Convert section. It costs a fee of 4% of the parcel's value, and the committee decides in 2 months. The odds are `0.5 + (approval − 50)/150 − heat/250`; NIMBYs cost −20% for an industrial rezoning and turning industrial land residential gets +10%. An envelope for the chair adds +25% for an extra $15k, plus +12 heat and a 30% chance of leaving evidence. You can't rezone listed buildings or parcels that are running a business.
 
 ### Dirty tricks
 | Rule | Value |
@@ -81,8 +87,8 @@ At full crew on the largest unit, a works makes roughly +$1–7k a month. That's
 Vite + TypeScript with a vanilla DOM `h()` helper. The sim is deterministic: seeded mulberry32 and an FNV-1a state hash in tests. The sim (`src/sim`) never imports the UI. The renderer bakes the ground and builds a depth-sorted display list, with moving agents merged in. Saves live in localStorage with a version number, now v4. Add `?debug` to the URL to get `window.game` with `w`, `step(n)`, `select(id)` and `focus(id)`.
 
 ## Backlog
-1. Rezoning through the council, as a lobbying target.
-2. AI rivals running factories and trading goods. The hooks are already in `worksTick`.
+1. Rivals trading goods on the market: cornering, and standing orders of their own.
+2. Rezoning as a council *bill* that rivals can lobby against.
 3. Sound pass: royalty-free ambience, a ledger tick and a picket chant.
 4. Districts: The Sump and Gilt Hill.
 5. Joint ventures and betrayals with rivals.

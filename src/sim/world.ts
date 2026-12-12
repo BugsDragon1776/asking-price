@@ -7,6 +7,7 @@ import { next, pick, range, type RngState } from "./rng";
 import { personName, rollTrait } from "./tenants";
 import { councillors } from "./bills";
 import { initMarket } from "./market";
+import { BIZ, openWorks, settleMorale, worksTick } from "./industry";
 import { recordHistory } from "./history";
 import { LOCALS, YOU, type Archetype, type Background, type Company, type Parcel, type Use, type World } from "./types";
 
@@ -245,6 +246,15 @@ export function newStory(seed: number, bg: Background = "newcomer"): World {
 
   letEverything(w);
   for (const s of ASHCOMBE_SHOPS) openShop(w, at(s.x, s.y), ash, s.name);
+  // The family firm: an old garment mill, run the way Grandfather ran it.
+  const units = estateUnits(w);
+  const mill = units.shift();
+  if (mill) {
+    mill.owner = ash.id;
+    openWorks(mill, "garment", ash.id, "Ashcombe Mills", 0.9);
+  }
+  const bakery = units.shift();
+  if (bakery) openWorks(bakery, "bakery", LOCALS, "Brasswick Bakeries", 0.9);
   prime.tenant = { op: LOCALS, name: "Fennimore & Crane, Solicitors", scale: prime.tenant!.scale, trait: "model" };
 
   ash.allowance = 1500;
@@ -256,9 +266,27 @@ export function newStory(seed: number, bg: Background = "newcomer"): World {
   }
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: "ASHCOMBE HEIR VOWS FAMILY BUILDING 'WILL NEVER BE SOLD, EXCEPT PERHAPS TO A DUKE'", tone: "info" });
   initMarket(w);
+  settleWorks(w);
   recordHistory(w);
   intro(w);
   return w;
+}
+
+/** Let, tenanted estate units big enough for any factory, smallest first. */
+function estateUnits(w: World): Parcel[] {
+  return w.parcels.filter((p) => p.zone === "ind" && p.tenant?.op === LOCALS && !p.works && p.sqft >= 9000).sort((a, b) => a.sqft - b.sqft);
+}
+
+/** Run the works once so the opening books include them, then fold their profit into overheads. */
+function settleWorks(w: World): void {
+  for (const p of w.parcels) if (p.works) settleMorale(w, p, p.works);
+  worksTick(w);
+  for (const id of w.order) {
+    const c = w.companies[id]!;
+    if (id === YOU || !c.works) continue;
+    const profit = c.works.sales - c.works.wages - c.works.supplies;
+    c.wages = Math.max(0, Math.round(c.wages + profit));
+  }
 }
 
 /** Back-compat for tests and old call sites. */
@@ -319,6 +347,18 @@ export function newSandbox(seed: number, opts: SandboxOptions): World {
     calibrate(w, c, LTV[s.archetype], NET[s.archetype]);
   });
 
+  // Some rivals already run a factory; the town has one of its own.
+  const units = estateUnits(w);
+  seeds.forEach((sd) => {
+    const c = w.companies[sd.id]!;
+    if ((c.ai?.industrial ?? 0) < 0.5 || !units.length || next(w.rng) < 0.5) return;
+    const u = units.splice(Math.floor(next(w.rng) * units.length), 1)[0]!;
+    const kinds = (["papermill", "garment", "bakery", "furniture"] as const).filter((k) => u.sqft >= BIZ[k].minSqft);
+    u.owner = c.id;
+    openWorks(u, pick(w.rng, [...kinds]), c.id, `${c.short} ${pick(w.rng, ["Works", "Mill", "Manufacturing", "Industries"])}`, 1);
+  });
+  if (units.length) openWorks(units[0]!, "bakery", LOCALS, "Brasswick Bakeries", range(w.rng, 0.86, 0.96));
+
   // A few listings to get going.
   const locals = w.parcels.filter((p) => p.owner === LOCALS);
   for (let k = 0; k < 5 && locals.length; k++) {
@@ -328,6 +368,7 @@ export function newSandbox(seed: number, opts: SandboxOptions): World {
   w.news.push({ month: 0, paper: "The Lienhaven Ledger", text: `${n} FIRMS CIRCLE BRASSWICK AS 'NEXT BIG THING' BUZZ GROWS`, tone: "info" });
   w.news.push({ month: 0, paper: "Gutter Press", text: `New face in town: ${BACKGROUNDS[opts.background].name.replace("The ", "a ").toLowerCase()} with money to burn`, tone: "info" });
   initMarket(w);
+  settleWorks(w);
   recordHistory(w);
   intro(w);
   return w;
