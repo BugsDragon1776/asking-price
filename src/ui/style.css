@@ -310,3 +310,8 @@ details.tricks summary { font-weight: 700; cursor: pointer; color: var(--ash); }
 .mats li.short span { color: var(--down); }
 .mgroup th { text-align: left; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold); padding-top: 10px; }
 .orders li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+/* full-screen panel */
+.tab.expand { flex: 0 0 44px; font-size: 16px; color: var(--gold); }
+.tab.expand.on { background: var(--panel2); color: var(--gold); }
+body.sheet-full .mapwrap, body.sheet-full .ticker, body.sheet-full .banners { display: none; }

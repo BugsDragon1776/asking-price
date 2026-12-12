@@ -309,7 +309,38 @@ function renderTabs(): void {
         lbl,
       ),
     ),
+    h(
+      "button",
+      {
+        class: `tab expand ${full ? "on" : ""}`,
+        "aria-label": full ? "Show the map" : "Full-screen panel",
+        title: full ? "Show the map" : "Full-screen panel",
+        onclick: () => setFull(!full),
+      },
+      full ? "▾" : "▴",
+    ),
   );
+}
+
+/** Full-screen panel: hides the map and ticker so deep menus get the whole phone. */
+let full = (() => {
+  try {
+    return localStorage.getItem("ap-full") === "1";
+  } catch {
+    return false;
+  }
+})();
+document.body.classList.toggle("sheet-full", full);
+function setFull(on: boolean): void {
+  full = on;
+  document.body.classList.toggle("sheet-full", on);
+  try {
+    localStorage.setItem("ap-full", on ? "1" : "0");
+  } catch {
+    /* private mode */
+  }
+  renderTabs();
+  if (!on) requestAnimationFrame(() => map.resize());
 }
 
 function renderSheet(): void {
@@ -684,7 +715,10 @@ let lastT = performance.now();
 function frame(t: number): void {
   const dt = Math.min(250, t - lastT);
   lastT = t;
-  if (speed > 0 && !modal && !w.outcome && !inMenu) {
+  const running = speed > 0 && !modal && !w.outcome && !inMenu;
+  // Cars and walkers stop when the clock does, and hurry along at higher speeds.
+  map.setPace(running ? [0, 1, 1.5, 2][speed]! : 0);
+  if (running) {
     progress += dt / MONTH_MS[speed]!;
     if (progress >= 1) {
       progress = 0;

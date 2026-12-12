@@ -17,6 +17,8 @@ export interface MapView {
   focusTile(tx: number, ty: number, zoom?: number): void;
   /** Delivery vehicles shuttling between two points; replaces any previous set. */
   trips(list: Trip[]): void;
+  /** Street life runs at this multiple of normal speed; 0 freezes it (game paused). */
+  setPace(pace: number): void;
 }
 
 /** A recorded sprite blit: native-pixel destination and a depth key (tile centre sum). */
@@ -938,9 +940,10 @@ export function createMap(
   let lastDraw = 0;
   let dirty = false;
   let onScreen = true;
+  let pace = 1;
 
   function animating(): boolean {
-    return !reduced && onScreen && !document.hidden && !!traffic;
+    return !reduced && pace > 0 && onScreen && !document.hidden && !!traffic;
   }
 
   function loop(t: number): void {
@@ -952,7 +955,7 @@ export function createMap(
     lastStep = t;
     lastDraw = t;
     dirty = false;
-    traffic!.step(dt);
+    traffic!.step(dt * pace);
     if (raf) {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -1121,6 +1124,15 @@ export function createMap(
       pendingTrips = list;
       if (traffic) traffic.setTrips(list);
       schedule();
+    },
+    setPace(p) {
+      if (p === pace) return;
+      pace = p;
+      if (pace > 0) startLoop();
+      else if (anim) {
+        cancelAnimationFrame(anim);
+        anim = 0;
+      }
     },
     focusTile(tx, ty, z) {
       if (!L) return;
